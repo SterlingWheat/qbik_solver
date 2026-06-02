@@ -3,6 +3,7 @@ import 'package:camera/camera.dart';
 import 'package:get/get.dart';
 import 'package:image/image.dart' as img; 
 import '../../servicios/ia/servicio_gemini_vision.dart';
+import '../../servicios/ia/servicio_ia_vision.dart'; 
 import '../../gestores/globales/gestor_configuracion.dart';
 
 class Camara3x3Controller extends GetxController with WidgetsBindingObserver {
@@ -29,15 +30,17 @@ class Camara3x3Controller extends GetxController with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (controlador == null || !controlador!.value.isInitialized) return;
-    if (state == AppLifecycleState.inactive) {
-      controlador?.dispose();
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _cerrarCamaraSegura();
     } else if (state == AppLifecycleState.resumed) {
-      _inicializarCamara();
+      if (!camaraInicializada) {
+        _inicializarCamara();
+      }
     }
   }
 
   Future<void> _inicializarCamara() async {
+    if (controlador != null) return; // Evitar dobles inicializaciones
     try {
       final cameras = await availableCameras();
       final cameraTrasera = cameras.firstWhere(
@@ -45,19 +48,21 @@ class Camara3x3Controller extends GetxController with WidgetsBindingObserver {
         orElse: () => cameras.first,
       );
 
-      controlador = CameraController(
+      // Usar ImageFormatGroup.jpeg mejora la estabilidad en Android
+      CameraController nuevoControlador = CameraController(
         cameraTrasera,
         ResolutionPreset.high,
         enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.jpeg, 
       );
 
-      await controlador!.initialize();
+      await nuevoControlador.initialize();
       
-      // Desactivar el flash y ajustar exposición para evitar reflejos
-      await controlador!.setFlashMode(FlashMode.off);
-      await controlador!.setFocusMode(FocusMode.locked);
-      await controlador!.setExposureOffset(-0.5); 
+      await nuevoControlador.setFlashMode(FlashMode.off);
+      await nuevoControlador.setFocusMode(FocusMode.locked);
+      await nuevoControlador.setExposureOffset(-0.5); 
 
+      controlador = nuevoControlador;
       camaraInicializada = true;
       update(['camara']);
     } catch (e) {
@@ -65,24 +70,24 @@ class Camara3x3Controller extends GetxController with WidgetsBindingObserver {
     }
   }
 
-  // FLUJO DE CAPTURA EXCLUSIVO PARA GEMINI (3x3)
+  // FLUJO DE CAPTURA HÍBRIDO (GEMINI O IA LOCAL)
   Future<void> capturarFoto() async {
     if (_procesandoFotograma || controlador == null || !controlador!.value.isInitialized) return;
     
-    Get.find<GestorConfiguracion>().ejecutarVibracion();
+    final config = Get.find<GestorConfiguracion>();
+    config.ejecutarVibracion();
+    
     _procesandoFotograma = true;
     coloresDetectados = null;
     update(['resultados']);
 
     try {
-      // 1. Tomar foto original en alta calidad
       final XFile archivoFoto = await controlador!.takePicture();
       final bytesOriginales = await archivoFoto.readAsBytes();
 
       img.Image? imagenOriginal = img.decodeImage(bytesOriginales);
       
       if (imagenOriginal != null) {
-        // 2. RECORTAR LA IMAGEN AL CUADRO VERDE
         int ladoMenor = imagenOriginal.width < imagenOriginal.height ? imagenOriginal.width : imagenOriginal.height;
         int tamanoRecorte = (ladoMenor * 0.7).toInt(); 
         int offsetX = (imagenOriginal.width - tamanoRecorte) ~/ 2;
@@ -97,12 +102,18 @@ class Camara3x3Controller extends GetxController with WidgetsBindingObserver {
         );
 
         final bytesListos = img.encodeJpg(imagenRecortada);
-        
-        // 3. ENVIAR A GEMINI (Usaremos un nuevo método procesarFoto3x3 que crearemos en el siguiente paso)
-        final servicioGemini = Get.find<ServicioGeminiVision>();
-        List<Color>? colores = await servicioGemini.procesarFoto3x3(bytesListos);
+        List<Color>? colores;
 
-        // 4. VERIFICAR RESULTADO (Exigimos exactamente 9 colores)
+        if (config.usarGeminiAPI.value) {
+          debugPrint("📡 Enviando foto a Gemini (Nube)...");
+          final servicioGemini = Get.find<ServicioGeminiVision>();
+          colores = await servicioGemini.procesarFoto3x3(bytesListos);
+        } else {
+          debugPrint("🧠 Procesando foto con IA Local (Offline)...");
+          final servicioIA = Get.find<ServicioIAVision>();
+          colores = await servicioIA.procesarImagenEstatica(bytesListos, tipoCubo: 3);
+        }
+
         if (colores != null && colores.length == 9) {
           coloresDetectados = colores;
         } else {
@@ -130,30 +141,45 @@ class Camara3x3Controller extends GetxController with WidgetsBindingObserver {
       );
   }
 
+  // 🔥 FIX CRÍTICO DEL CRASH (Cierre seguro de hardware)
   Future<void> _cerrarCamaraSegura() async {
-    try {
-      await controlador?.dispose();
-      controlador = null;
-    } catch (e) {
-      debugPrint("Cierre de cámara: $e");
+    if (controlador != null) {
+      try {
+        final CameraController cam = controlador!;
+        controlador = null; // 1. Anulamos referencia para evitar operaciones fantasma
+        camaraInicializada = false;
+        update(['camara']); // 2. Quitamos el widget de la UI
+        await cam.dispose(); // 3. Apagamos el hardware en segundo plano de forma segura
+      } catch (e) {
+        debugPrint("Cierre de cámara interceptado: $e");
+      }
     }
   }
 
-  void aceptarLectura() {
+  // 🔥 ESPERAR A QUE LA CÁMARA SE CIERRE ANTES DE SALIR
+  Future<void> aceptarLectura() async {
     Get.find<GestorConfiguracion>().ejecutarVibracion();
     if (coloresDetectados != null && coloresDetectados!.length == 9) {
       _procesandoFotograma = true; 
-      Get.back(result: coloresDetectados);
+      update(['resultados']);
+      
+      final resultadosFinales = coloresDetectados; // Guardar variable
+      await _cerrarCamaraSegura(); // Cierra el hardware
+      Get.back(result: resultadosFinales); // Sale de la pantalla
     }
   }
 
-  void cancelarYVolver() {
+  // 🔥 ESPERAR A QUE LA CÁMARA SE CIERRE ANTES DE SALIR
+  Future<void> cancelarYVolver() async {
     Get.find<GestorConfiguracion>().ejecutarVibracion();
     _procesandoFotograma = true;
-    Get.back();
+    update(['resultados']);
+    
+    await _cerrarCamaraSegura(); // Cierra el hardware
+    Get.back(); // Sale de la pantalla
   }
 
-  void limpiarLectura() {
+  Future<void> limpiarLectura() async {
     Get.find<GestorConfiguracion>().ejecutarVibracion();
     coloresDetectados = null;
     update(['resultados']);
@@ -172,6 +198,7 @@ class PantallaCamara3x3 extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ctrl = Get.put(Camara3x3Controller());
+    final config = Get.find<GestorConfiguracion>(); 
     final esOscuro = Get.isDarkMode;
 
     return Scaffold(
@@ -193,7 +220,7 @@ class PantallaCamara3x3 extends StatelessWidget {
           }
 
           final anchoPantalla = Get.width;
-          final tamanoEncuadre = anchoPantalla * 0.75; // Un poco más grande para el 3x3
+          final tamanoEncuadre = anchoPantalla * 0.75; 
 
           return Stack(
             children: [
@@ -221,30 +248,37 @@ class PantallaCamara3x3 extends StatelessWidget {
                   ),
                 ),
               ),
-              // INDICADOR GEMINI ONLINE
+              // INDICADOR DINÁMICO DEL MOTOR DE IA
               SafeArea(
                 child: Padding(
                   padding: const EdgeInsets.only(top: 16),
                   child: Align(
                     alignment: Alignment.topCenter,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.cloud_sync_rounded, color: Colors.blueAccent, size: 16),
-                          SizedBox(width: 8),
-                          Text(
-                            "Motor Gemini 3x3 (Nube)",
-                            style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                          ),
-                        ],
-                      ),
-                    ),
+                    child: Obx(() {
+                      bool usaGemini = config.usarGeminiAPI.value;
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              usaGemini ? Icons.cloud_sync_rounded : Icons.memory, 
+                              color: usaGemini ? Colors.blueAccent : Colors.greenAccent, 
+                              size: 16
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              usaGemini ? "Motor Gemini 3x3 (Nube)" : "Motor IA Local 3x3 (Offline)",
+                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
                   ),
                 ),
               ),
@@ -363,16 +397,18 @@ class PantallaCamara3x3 extends StatelessWidget {
                               ],
                             );
                           } else if (ctrl.estaProcesando) {
-                            return const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 30),
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 30),
                               child: Column(
                                 children: [
-                                  CircularProgressIndicator(strokeWidth: 3),
-                                  SizedBox(height: 16),
-                                  Text(
-                                    "Gemini analizando cuadrícula 3x3...", 
-                                    style: TextStyle(fontSize: 14, color: Colors.grey, fontWeight: FontWeight.w600)
-                                  )
+                                  const CircularProgressIndicator(strokeWidth: 3),
+                                  const SizedBox(height: 16),
+                                  Obx(() => Text(
+                                    config.usarGeminiAPI.value 
+                                      ? "Gemini analizando cuadrícula 3x3..." 
+                                      : "IA analizando cuadrícula 3x3...", 
+                                    style: const TextStyle(fontSize: 14, color: Colors.grey, fontWeight: FontWeight.w600)
+                                  )),
                                 ],
                               ),
                             );

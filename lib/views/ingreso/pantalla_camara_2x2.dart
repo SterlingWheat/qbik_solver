@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:get/get.dart';
 import 'package:image/image.dart' as img; 
-import '../../servicios/ia/servicio_ia_vision.dart';
 import '../../servicios/ia/servicio_gemini_vision.dart';
+import '../../servicios/ia/servicio_ia_vision.dart'; 
 import '../../gestores/globales/gestor_configuracion.dart';
 
 class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
@@ -12,7 +12,6 @@ class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
   List<Color>? coloresDetectados; 
   bool _procesandoFotograma = false;
 
-  bool get esModoGemini => Get.find<GestorConfiguracion>().usarGeminiAPI.value;
   bool get estaProcesando => _procesandoFotograma;
 
   @override
@@ -31,15 +30,17 @@ class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (controlador == null || !controlador!.value.isInitialized) return;
-    if (state == AppLifecycleState.inactive) {
-      controlador?.dispose();
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _cerrarCamaraSegura();
     } else if (state == AppLifecycleState.resumed) {
-      _inicializarCamara();
+      if (!camaraInicializada) {
+        _inicializarCamara();
+      }
     }
   }
 
   Future<void> _inicializarCamara() async {
+    if (controlador != null) return;
     try {
       final cameras = await availableCameras();
       final cameraTrasera = cameras.firstWhere(
@@ -47,24 +48,21 @@ class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
         orElse: () => cameras.first,
       );
 
-      // Usamos resolución alta siempre, ya que ahora tomamos fotos estáticas
-      
-      controlador = CameraController(
+      // Usar jpeg para evitar crash en Android
+      CameraController nuevoControlador = CameraController(
         cameraTrasera,
         ResolutionPreset.high,
         enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.jpeg, 
       );
 
-      await controlador!.initialize();
+      await nuevoControlador.initialize();
       
-      // 🔥 NUEVO: Desactivar el flash permanentemente para evitar reflejos
-      await controlador!.setFlashMode(FlashMode.off);
-      
-      // Bloquear el enfoque y bajar un poco la exposición para matar brillos
-      await controlador!.setFocusMode(FocusMode.locked);
-      // Bajar la exposición ayuda a saturar los colores y reducir el reflejo de la luz
-      await controlador!.setExposureOffset(-0.5); 
+      await nuevoControlador.setFlashMode(FlashMode.off);
+      await nuevoControlador.setFocusMode(FocusMode.locked);
+      await nuevoControlador.setExposureOffset(-0.5); 
 
+      controlador = nuevoControlador;
       camaraInicializada = true;
       update(['camara']);
     } catch (e) {
@@ -72,24 +70,24 @@ class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
     }
   }
 
-  // 🔥 FLUJO ÚNICO DE CAPTURA (Tanto para YOLO como para Gemini)
+  // FLUJO DE CAPTURA HÍBRIDO (GEMINI O IA LOCAL) - 2x2
   Future<void> capturarFoto() async {
     if (_procesandoFotograma || controlador == null || !controlador!.value.isInitialized) return;
     
-    Get.find<GestorConfiguracion>().ejecutarVibracion();
+    final config = Get.find<GestorConfiguracion>();
+    config.ejecutarVibracion();
+    
     _procesandoFotograma = true;
     coloresDetectados = null;
     update(['resultados']);
 
     try {
-      // 1. Tomar foto original en alta calidad
       final XFile archivoFoto = await controlador!.takePicture();
       final bytesOriginales = await archivoFoto.readAsBytes();
 
       img.Image? imagenOriginal = img.decodeImage(bytesOriginales);
       
       if (imagenOriginal != null) {
-        // 2. RECORTAR LA IMAGEN AL CUADRO VERDE
         int ladoMenor = imagenOriginal.width < imagenOriginal.height ? imagenOriginal.width : imagenOriginal.height;
         int tamanoRecorte = (ladoMenor * 0.7).toInt(); 
         int offsetX = (imagenOriginal.width - tamanoRecorte) ~/ 2;
@@ -105,17 +103,19 @@ class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
 
         final bytesListos = img.encodeJpg(imagenRecortada);
         List<Color>? colores;
-        
-        // 3. DECIDIR A QUÉ MOTOR ENVIAR LA FOTO RECORTADA
-        if (esModoGemini) {
+
+        if (config.usarGeminiAPI.value) {
+          debugPrint("📡 Enviando foto 2x2 a Gemini (Nube)...");
           final servicioGemini = Get.find<ServicioGeminiVision>();
           colores = await servicioGemini.procesarFoto2x2(bytesListos);
         } else {
-          final servicioLocal = Get.find<ServicioIAVision>();
-          colores = await servicioLocal.procesarImagenEstatica(bytesListos);
+          debugPrint("🧠 Procesando foto 2x2 con IA Local (Offline)...");
+          final servicioIA = Get.find<ServicioIAVision>();
+          // 🔥 AQUÍ ESTÁ EL ARREGLO: Pasamos tipoCubo: 2 explícitamente 🔥
+          colores = await servicioIA.procesarImagenEstatica(bytesListos, tipoCubo: 2);
         }
 
-        // 4. VERIFICAR RESULTADO
+        // 4. VERIFICAR RESULTADO (Exigimos exactamente 4 colores en 2x2)
         if (colores != null && colores.length == 4) {
           coloresDetectados = colores;
         } else {
@@ -135,40 +135,51 @@ class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
 
   void _mostrarError() {
      Get.snackbar(
-        'No se detectó el cubo',
-        'Acerca más el cubo al recuadro, evita reflejos y asegúrate de tener buena luz.',
+        'Lectura imprecisa',
+        'Acerca más el cubo al recuadro de 2x2, evita reflejos y asegúrate de tener buena luz.',
         backgroundColor: Colors.red.shade800,
         colorText: Colors.white,
         snackPosition: SnackPosition.TOP,
       );
   }
 
+  // CIERRE SEGURO HARDWARE
   Future<void> _cerrarCamaraSegura() async {
-    try {
-      await controlador?.dispose();
-      controlador = null;
-    } catch (e) {
-      debugPrint("Cierre de cámara: $e");
+    if (controlador != null) {
+      try {
+        final CameraController cam = controlador!;
+        controlador = null; 
+        camaraInicializada = false;
+        update(['camara']); 
+        await cam.dispose(); 
+      } catch (e) {
+        debugPrint("Cierre de cámara interceptado: $e");
+      }
     }
   }
 
-  void aceptarLectura() {
+  Future<void> aceptarLectura() async {
     Get.find<GestorConfiguracion>().ejecutarVibracion();
     if (coloresDetectados != null && coloresDetectados!.length == 4) {
       _procesandoFotograma = true; 
-      // Dejamos que GetX cierre la cámara automáticamente al salir
-      Get.back(result: coloresDetectados);
+      update(['resultados']);
+      
+      final resultadosFinales = coloresDetectados; 
+      await _cerrarCamaraSegura(); 
+      Get.back(result: resultadosFinales); 
     }
   }
 
-  void cancelarYVolver() {
+  Future<void> cancelarYVolver() async {
     Get.find<GestorConfiguracion>().ejecutarVibracion();
     _procesandoFotograma = true;
-    // Dejamos que GetX cierre la cámara automáticamente al salir
-    Get.back();
+    update(['resultados']);
+    
+    await _cerrarCamaraSegura(); 
+    Get.back(); 
   }
 
-  void limpiarLectura() {
+  Future<void> limpiarLectura() async {
     Get.find<GestorConfiguracion>().ejecutarVibracion();
     coloresDetectados = null;
     update(['resultados']);
@@ -176,7 +187,7 @@ class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// VISTA INTERFAZ GRÁFICA
+// VISTA INTERFAZ GRÁFICA 2x2
 // ═══════════════════════════════════════════════════════════════
 
 class PantallaCamara2x2 extends StatelessWidget {
@@ -187,6 +198,7 @@ class PantallaCamara2x2 extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ctrl = Get.put(Camara2x2Controller());
+    final config = Get.find<GestorConfiguracion>(); 
     final esOscuro = Get.isDarkMode;
 
     return Scaffold(
@@ -208,7 +220,7 @@ class PantallaCamara2x2 extends StatelessWidget {
           }
 
           final anchoPantalla = Get.width;
-          final tamanoEncuadre = anchoPantalla * 0.7; 
+          final tamanoEncuadre = anchoPantalla * 0.75; 
 
           return Stack(
             children: [
@@ -219,8 +231,9 @@ class PantallaCamara2x2 extends StatelessWidget {
               ),
               CustomPaint(
                 size: Size.infinite,
-                painter: _PintorOverlayEscaner(tamanoEncuadre),
+                painter: _PintorOverlayEscaner2x2(tamanoEncuadre),
               ),
+              // ENCUADRE VERDE 2x2
               Center(
                 child: Container(
                   width: tamanoEncuadre,
@@ -228,56 +241,47 @@ class PantallaCamara2x2 extends StatelessWidget {
                   decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent, width: 2)),
                   child: Column(
                     children: [
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5))))),
-                            Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5)))))
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5))))),
-                            Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5)))))
-                          ],
-                        ),
-                      ),
+                      Expanded(child: _construirFilaEncuadre()),
+                      Expanded(child: _construirFilaEncuadre()),
                     ],
                   ),
                 ),
               ),
+              // INDICADOR DINÁMICO DEL MOTOR DE IA
               SafeArea(
                 child: Padding(
                   padding: const EdgeInsets.only(top: 16),
                   child: Align(
                     alignment: Alignment.topCenter,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            ctrl.esModoGemini ? Icons.cloud_sync_rounded : Icons.bolt_rounded, 
-                            color: ctrl.esModoGemini ? Colors.blueAccent : Colors.orangeAccent, 
-                            size: 16
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            ctrl.esModoGemini ? "Motor Gemini (Nube)" : "Motor YOLO (Local)",
-                            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                          ),
-                        ],
-                      ),
-                    ),
+                    child: Obx(() {
+                      bool usaGemini = config.usarGeminiAPI.value;
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              usaGemini ? Icons.cloud_sync_rounded : Icons.memory, 
+                              color: usaGemini ? Colors.blueAccent : Colors.greenAccent, 
+                              size: 16
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              usaGemini ? "Motor Gemini 2x2 (Nube)" : "Motor IA Local 2x2 (Offline)",
+                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
                   ),
                 ),
               ),
+              // BOTÓN VOLVER
               SafeArea(
                 child: Padding(
                   padding: const EdgeInsets.all(16.0),
@@ -290,6 +294,7 @@ class PantallaCamara2x2 extends StatelessWidget {
                   ),
                 ),
               ),
+              // PANEL INFERIOR
               Align(
                 alignment: Alignment.bottomCenter,
                 child: Container(
@@ -315,11 +320,12 @@ class PantallaCamara2x2 extends StatelessWidget {
                       GetBuilder<Camara2x2Controller>(
                         id: 'resultados',
                         builder: (_) {
-                          if (ctrl.coloresDetectados != null) {
+                          if (ctrl.coloresDetectados != null && ctrl.coloresDetectados!.length == 4) {
                             return Column(
                               children: [
+                                // RESULTADO MINIATURA 2x2
                                 Container(
-                                  width: 100, height: 100,
+                                  width: 120, height: 120,
                                   padding: const EdgeInsets.all(4),
                                   decoration: BoxDecoration(
                                     color: esOscuro ? Colors.black26 : Colors.grey[200],
@@ -385,15 +391,17 @@ class PantallaCamara2x2 extends StatelessWidget {
                                 children: [
                                   const CircularProgressIndicator(strokeWidth: 3),
                                   const SizedBox(height: 16),
-                                  Text(
-                                    ctrl.esModoGemini ? "Gemini analizando la imagen..." : "YOLO procesando la foto...", 
-                                    style: TextStyle(fontSize: 14, color: Colors.grey[600], fontWeight: FontWeight.w600)
-                                  )
+                                  Obx(() => Text(
+                                    config.usarGeminiAPI.value 
+                                      ? "Gemini analizando cuadrícula 2x2..." 
+                                      : "IA Local analizando cuadrícula 2x2...", 
+                                    style: const TextStyle(fontSize: 14, color: Colors.grey, fontWeight: FontWeight.w600)
+                                  )),
                                 ],
                               ),
                             );
                           } else {
-                            // BOTÓN PRINCIPAL UNIFICADO
+                            // BOTÓN DE CAPTURA
                             return SizedBox(
                               width: double.infinity,
                               height: 60,
@@ -402,7 +410,7 @@ class PantallaCamara2x2 extends StatelessWidget {
                                 icon: const Icon(Icons.camera_alt_rounded, size: 28),
                                 label: const Text("CAPTURAR FOTO", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 1.0)),
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: ctrl.esModoGemini ? Colors.blueAccent : Colors.orangeAccent.shade700,
+                                  backgroundColor: Colors.blueAccent,
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                                 ),
                               ),
@@ -421,13 +429,23 @@ class PantallaCamara2x2 extends StatelessWidget {
     );
   }
 
+  // Cuadrícula para 2 columnas en lugar de 3
+  Widget _construirFilaEncuadre() {
+    return Row(
+      children: [
+        Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5))))),
+        Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5))))),
+      ],
+    );
+  }
+
   Widget _construirMiniSticker(Color color) {
     return Expanded(
       child: Container(
-        margin: const EdgeInsets.all(2),
+        margin: const EdgeInsets.all(1.5),
         decoration: BoxDecoration(
           color: color,
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: BorderRadius.circular(3),
           border: Border.all(color: Colors.black26, width: 1),
         ),
       ),
@@ -435,9 +453,9 @@ class PantallaCamara2x2 extends StatelessWidget {
   }
 }
 
-class _PintorOverlayEscaner extends CustomPainter {
+class _PintorOverlayEscaner2x2 extends CustomPainter {
   final double tamanoEncuadre;
-  _PintorOverlayEscaner(this.tamanoEncuadre);
+  _PintorOverlayEscaner2x2(this.tamanoEncuadre);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -452,7 +470,7 @@ class _PintorOverlayEscaner extends CustomPainter {
     final path = Path()
       ..fillType = PathFillType.evenOdd
       ..addRect(outerRect)
-      ..addRRect(RRect.fromRectAndRadius(innerRect, const Radius.circular(16)));
+      ..addRRect(RRect.fromRectAndRadius(innerRect, const Radius.circular(12)));
 
     canvas.drawPath(path, backgroundPaint);
   }

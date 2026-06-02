@@ -9,12 +9,10 @@ class ServicioIAVision extends GetxService {
   Interpreter? _yoloInterpreter;
   Interpreter? _cnnInterpreter;
 
-  // --- CONFIGURACIÓN DE MODELOS ---
-  // 🔥 CORRECCIÓN: Cambiado de 416 a 640 para coincidir con la arquitectura de tu YOLOv8 exportado
   static const int _yoloSize = 640; 
   static const int _cnnSize = 64;   
 
-  // Mapeo de colores ordenado alfabéticamente (estándar de Keras)
+  // Mapeo de colores ordenado alfabéticamente
   static const List<Color> _etiquetasColores = [
     Colors.yellow,  // 0: amarillo
     Colors.blue,    // 1: azul
@@ -42,30 +40,40 @@ class ServicioIAVision extends GetxService {
       final opciones = InterpreterOptions()..threads = 4;
       _yoloInterpreter = await Interpreter.fromAsset('assets/models/yolo_cubos.tflite', options: opciones);
       _cnnInterpreter = await Interpreter.fromAsset('assets/models/clasificador_colores.tflite', options: opciones);
-      debugPrint("✅ Modelos TFLite locales cargados correctamente a resolución $_yoloSize.");
+      debugPrint("✅ Modelos TFLite cargados correctamente.");
     } catch (e) {
       debugPrint("❌ Error al cargar los modelos TFLite: $e");
     }
   }
 
-  /// PROCESO ESTÁTICO: Recibe la foto ya recortada en bytes, devuelve los 4 colores
-  Future<List<Color>?> procesarImagenEstatica(Uint8List bytesRecortados) async {
+  /// PROCESO ESTÁTICO: Recibe la foto, el tipo de cubo (2 o 3) y devuelve los colores ordenados.
+  /// Por defecto lo dejamos en 3 para tus pruebas actuales.
+  Future<List<Color>?> procesarImagenEstatica(Uint8List bytesRecortados, {int tipoCubo = 3}) async {
     try {
       if (_yoloInterpreter == null || _cnnInterpreter == null) {
         await _inicializarModelos();
         if (_yoloInterpreter == null || _cnnInterpreter == null) return null;
       }
 
-      // Convertir la imagen que ya viene recortada a objeto Image
       img.Image? imagenCuadrada = img.decodeImage(bytesRecortados);
       if (imagenCuadrada == null) return null;
 
-      // 1. Ejecutar YOLO para encontrar las 4 piezas
-      List<Rect> boxes = _ejecutarYOLO(imagenCuadrada);
-      if (boxes.length != 4) return null;
+      int maxPegatinas = tipoCubo == 3 ? 9 : 4;
 
-      // 2. Ordenar las cajas espacialmente [SupIzq, SupDer, InfIzq, InfDer]
-      boxes = _ordenarCajas2x2(boxes);
+      // 1. Ejecutar YOLO para encontrar las piezas (pasamos el límite)
+      List<Rect> boxes = _ejecutarYOLO(imagenCuadrada, maxPegatinas);
+      
+      if (boxes.length != maxPegatinas) {
+        debugPrint("⚠️ YOLO detectó ${boxes.length} pegatinas, pero se esperaban $maxPegatinas.");
+        return null; // Fallo de detección
+      }
+
+      // 2. Ordenar las cajas espacialmente según el tipo de cubo
+      if (tipoCubo == 3) {
+        boxes = _ordenarCajas3x3(boxes);
+      } else {
+        boxes = _ordenarCajas2x2(boxes);
+      }
 
       // 3. Ejecutar CNN para extraer el color de cada caja
       List<Color> coloresDetectados = [];
@@ -83,8 +91,7 @@ class ServicioIAVision extends GetxService {
   }
 
   /// FASE 1: Detección con YOLOv8
-  List<Rect> _ejecutarYOLO(img.Image imagenCentro) {
-    // Redimensionamos a 640x640 para que coincida con el tensor esperado
+  List<Rect> _ejecutarYOLO(img.Image imagenCentro, int maxDetecciones) {
     img.Image imagenRedimensionada = img.copyResize(imagenCentro, width: _yoloSize, height: _yoloSize);
 
     var tensorEntrada = List.generate(1, (i) => List.generate(_yoloSize, (y) => List.generate(_yoloSize, (x) {
@@ -102,6 +109,9 @@ class ServicioIAVision extends GetxService {
 
     List<_YoloBox> detecciones = [];
     
+    // NOTA: Si en el 3x3 no te detecta las 9 pegatinas, puedes bajar este 0.40 a 0.30
+    double umbralConfianza = 0.40; 
+
     for (int i = 0; i < numAnclas; i++) {
       double maximaConfianza = 0.0;
       for (int c = 4; c < numCoordenadasYClases; c++) {
@@ -110,7 +120,7 @@ class ServicioIAVision extends GetxService {
         }
       }
 
-      if (maximaConfianza > 0.40) { 
+      if (maximaConfianza > umbralConfianza) { 
         double cx = tensorSalida[0][0][i];
         double cy = tensorSalida[0][1][i];
         double w = tensorSalida[0][2][i];
@@ -126,54 +136,55 @@ class ServicioIAVision extends GetxService {
     detecciones = _aplicarNMS(detecciones, 0.4);
 
     detecciones.sort((a, b) => b.score.compareTo(a.score));
-    if (detecciones.length > 4) detecciones = detecciones.sublist(0, 4);
+    if (detecciones.length > maxDetecciones) {
+      detecciones = detecciones.sublist(0, maxDetecciones);
+    }
 
     return detecciones.map((e) => e.rect).toList();
   }
 
-  /// FASE 2: Extracción de Color utilizando la CNN (clasificador_colores.tflite)
+  /// FASE 2: Extracción de Color utilizando la CNN mejorada (Recorte central)
   Color _recortarYClasificarCNN(img.Image imagenOriginal, Rect boxNormalizado) {
-    if (_cnnInterpreter == null) {
-      debugPrint("⚠️ CNN no inicializada. Devolviendo blanco por defecto.");
-      return Colors.white;
-    }
+    if (_cnnInterpreter == null) return Colors.white;
 
-    // 1. Calcular coordenadas absolutas de la caja detectada por YOLO
-    int px = (boxNormalizado.left * imagenOriginal.width).round();
-    int py = (boxNormalizado.top * imagenOriginal.height).round();
-    int pw = (boxNormalizado.width * imagenOriginal.width).round();
-    int ph = (boxNormalizado.height * imagenOriginal.height).round();
+    // 🔥 MEJORA DE COLOR: Reducir el cuadro un 15% por cada lado para ignorar el plástico negro del borde
+    // y evitar los reflejos blancos de luz en las esquinas de los stickers.
+    double margenX = boxNormalizado.width * 0.15;
+    double margenY = boxNormalizado.height * 0.15;
+    
+    Rect boxAjustado = Rect.fromLTRB(
+      boxNormalizado.left + margenX,
+      boxNormalizado.top + margenY,
+      boxNormalizado.right - margenX,
+      boxNormalizado.bottom - margenY,
+    );
+
+    // 1. Calcular coordenadas absolutas con la caja ajustada
+    int px = (boxAjustado.left * imagenOriginal.width).round();
+    int py = (boxAjustado.top * imagenOriginal.height).round();
+    int pw = (boxAjustado.width * imagenOriginal.width).round();
+    int ph = (boxAjustado.height * imagenOriginal.height).round();
 
     px = px.clamp(0, imagenOriginal.width - 1);
     py = py.clamp(0, imagenOriginal.height - 1);
     pw = pw.clamp(1, imagenOriginal.width - px);
     ph = ph.clamp(1, imagenOriginal.height - py);
 
-    // 2. Extraer exactamente el área del sticker
-    img.Image pegatinaCruda = img.copyCrop(
-      imagenOriginal, 
-      x: px, 
-      y: py, 
-      width: pw, 
-      height: ph
-    );
+    // 2. Extraer el centro puro del sticker
+    img.Image pegatinaCruda = img.copyCrop(imagenOriginal, x: px, y: py, width: pw, height: ph);
 
-    // 3. Redimensionar al tamaño esperado por tu modelo CNN (64x64)
+    // 3. Redimensionar para la CNN
     img.Image pegatinaResized = img.copyResize(pegatinaCruda, width: _cnnSize, height: _cnnSize);
 
-    // 4. Preparar el Tensor de Entrada [1, 64, 64, 3] (Normalizado de 0.0 a 1.0)
+    // 4. Inferencia
     var tensorEntrada = List.generate(1, (i) => List.generate(_cnnSize, (y) => List.generate(_cnnSize, (x) {
       final pixel = pegatinaResized.getPixel(x, y);
       return [pixel.r / 255.0, pixel.g / 255.0, pixel.b / 255.0];
     })));
 
-    // 5. Preparar el Tensor de Salida [1, 6] (Probabilidades para las 6 clases)
     var tensorSalida = List.generate(1, (i) => List.filled(6, 0.0));
-
-    // 6. Ejecutar Inferencia de la CNN
     _cnnInterpreter!.run(tensorEntrada, tensorSalida);
 
-    // 7. Encontrar la clase con la probabilidad más alta (ArgMax)
     List<double> probabilidades = tensorSalida[0];
     int indiceMejorClase = 0;
     double maximaProbabilidad = probabilidades[0];
@@ -185,36 +196,49 @@ class ServicioIAVision extends GetxService {
       }
     }
 
-    debugPrint("🎨 Color CNN: ${_etiquetasColores[indiceMejorClase]} (Confianza: ${(maximaProbabilidad * 100).toStringAsFixed(1)}%)");
-
-    // 8. Retornar el color mapeado
     return _etiquetasColores[indiceMejorClase];
   }
 
-  List<Rect> _ordenarCajas2x2(List<Rect> boxes) {
-    if (boxes.length != 4) return boxes;
+  /// ORDENACIÓN PARA 3X3 (9 Cajas: 3 filas de 3)
+  List<Rect> _ordenarCajas3x3(List<Rect> boxes) {
+    if (boxes.length != 9) return boxes;
 
+    // 1. Ordenar de arriba hacia abajo
     boxes.sort((a, b) => a.center.dy.compareTo(b.center.dy));
 
-    List<Rect> filaSuperior = [boxes[0], boxes[1]];
-    List<Rect> filaInferior = [boxes[2], boxes[3]];
+    // 2. Dividir en las 3 filas correspondientes
+    List<Rect> filaSuperior = [boxes[0], boxes[1], boxes[2]];
+    List<Rect> filaMedio = [boxes[3], boxes[4], boxes[5]];
+    List<Rect> filaInferior = [boxes[6], boxes[7], boxes[8]];
 
+    // 3. Ordenar cada fila de izquierda a derecha
     filaSuperior.sort((a, b) => a.center.dx.compareTo(b.center.dx));
+    filaMedio.sort((a, b) => a.center.dx.compareTo(b.center.dx));
     filaInferior.sort((a, b) => a.center.dx.compareTo(b.center.dx));
 
-    return [filaSuperior[0], filaSuperior[1], filaInferior[0], filaInferior[1]];
+    return [...filaSuperior, ...filaMedio, ...filaInferior];
   }
 
+  /// ORDENACIÓN PARA 2X2
+  List<Rect> _ordenarCajas2x2(List<Rect> boxes) {
+    if (boxes.length != 4) return boxes;
+    boxes.sort((a, b) => a.center.dy.compareTo(b.center.dy));
+    List<Rect> filaSuperior = [boxes[0], boxes[1]];
+    List<Rect> filaInferior = [boxes[2], boxes[3]];
+    filaSuperior.sort((a, b) => a.center.dx.compareTo(b.center.dx));
+    filaInferior.sort((a, b) => a.center.dx.compareTo(b.center.dx));
+    return [...filaSuperior, ...filaInferior];
+  }
+
+  // --- MÉTODOS NMS (Iguales) ---
   List<_YoloBox> _aplicarNMS(List<_YoloBox> cajas, double umbralIoU) {
     cajas.sort((a, b) => b.score.compareTo(a.score));
     List<_YoloBox> seleccionadas = [];
-
     for (var cajaActual in cajas) {
       bool superpuesta = false;
       for (var seleccionada in seleccionadas) {
         if (_calcularIoU(cajaActual.rect, seleccionada.rect) > umbralIoU) {
-          superpuesta = true;
-          break;
+          superpuesta = true; break;
         }
       }
       if (!superpuesta) seleccionadas.add(cajaActual);
@@ -226,9 +250,7 @@ class ServicioIAVision extends GetxService {
     Rect interseccion = a.intersect(b);
     if (interseccion.width < 0 || interseccion.height < 0) return 0.0;
     double areaInterseccion = interseccion.width * interseccion.height;
-    double areaA = a.width * a.height;
-    double areaB = b.width * b.height;
-    return areaInterseccion / (areaA + areaB - areaInterseccion);
+    return areaInterseccion / ((a.width * a.height) + (b.width * b.height) - areaInterseccion);
   }
 }
 
