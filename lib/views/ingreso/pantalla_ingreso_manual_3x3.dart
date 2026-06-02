@@ -4,12 +4,12 @@ import 'package:get/get.dart';
 import '../../modelos/estado_cubo_3x3.dart';
 import '../../gestores/globales/gestor_configuracion.dart';
 import '../../widgets/comunes/fondo_decorativo.dart';
-import '../../servicios/solvers/solver_3x3.dart';
+import '../../servicios/solvers/solver_service.dart'; // Importamos el motor nativo
 import '../../gestores/cubo_3x3/gestor_reproduccion_3x3.dart';
 
 // ═══════════════════════════════════════════════════════════════
 // CONTROLADOR LOCAL DE INGRESO 3x3
-// Maneja el estado de los 54 stickers y la validación
+// Maneja el estado de los 54 stickers y se comunica con C++
 // ═══════════════════════════════════════════════════════════════
 class IngresoManual3x3Controller extends GetxController {
   final List<Color?> pegatinas = List.filled(54, null);
@@ -86,31 +86,40 @@ class IngresoManual3x3Controller extends GetxController {
       return;
     }
 
-    final String? error = _validar(p);
-    if (error != null) { 
-      _snack(error, esError: true); 
-      return; 
-    }
-
-    final estadoInicial = EstadoCubo3x3(p);
-    if (estadoInicial.estaResuelto) {
-      _snack("✅ El cubo ya está resuelto.", esError: false);
-      return;
-    }
-
     calculando.value = true;
     try {
-      final solucion = await Solver3x3.resolver(estadoInicial);
-      
+      // 1. Mapear los colores al formato Kociemba C++ (U R F D L B)
+      // Blanco=0(U), Rojo=1(R), Verde=2(F), Amarillo=3(D), Naranja=4(L), Azul=5(B)
+      const letrasCaras = ['U', 'R', 'F', 'D', 'L', 'B'];
+      final String estadoCuboString = p.map((colorIdx) => letrasCaras[colorIdx]).join('');
+
+      // 2. Llamar al motor nativo C++
+      final resultado = await SolverService.solveCube(estadoCuboString);
+
+      // 3. Manejar validación (C++ detecta piezas mal giradas, colores duplicados, etc.)
+      if (!resultado.valid) {
+        _snack(resultado.error.isNotEmpty ? resultado.error : "Cubo configurado incorrectamente.", esError: true);
+        return;
+      }
+
+      // 4. Caso: Cubo ya resuelto
+      if (resultado.solved && resultado.moves.isEmpty) {
+        _snack("✅ El cubo ya está resuelto.", esError: false);
+        return;
+      }
+
+      // 5. Caso: Solución encontrada
+      final estadoInicial = EstadoCubo3x3(p);
       final gestorReproduccion = GestorReproduccion3x3(
         estadoInicial: estadoInicial,
-        algoritmoSolucion: solucion,
+        algoritmoSolucion: resultado.moves, // Pasamos la lista de movimientos directos de C++
       );
 
-      // Navegación limpia de GetX
+      // Saltamos a la pantalla de reproducción 3D
       Get.toNamed('/solucion-pasos-3x3', arguments: gestorReproduccion);
+      
     } catch (e) {
-      _snack(e.toString().replaceAll('Exception: ', ''), esError: true);
+      _snack("Error del sistema nativo: $e", esError: true);
     } finally {
       calculando.value = false;
     }
@@ -124,46 +133,6 @@ class IngresoManual3x3Controller extends GetxController {
     if (c == Colors.orange) return 4;
     if (c == Colors.blue)   return 5;
     throw Exception('Color nulo o desconocido');
-  }
-
-  String? _validar(List<int> p) {
-    final cnt = List.filled(6, 0);
-    for (final v in p) { if (v < 0 || v > 5) return 'Color inválido.'; cnt[v]++; }
-    for (int i = 0; i < 6; i++) {
-      if (cnt[i] != 9) return 'Tienes ${cnt[i]} de ${etiquetas[i]} (necesitas 9).';
-    }
-    for (int i = 0; i < 6; i++) {
-      if (p[i * 9 + 4] != i) return 'Centro incorrecto en cara ${i + 1}.';
-    }
-    bool op(int a, int b) =>
-        (a==0&&b==3)||(a==3&&b==0)||(a==1&&b==4)||(a==4&&b==1)||(a==2&&b==5)||(a==5&&b==2);
-    const ar = [
-      [1,46],[3,37],[5,10],[7,19],[21,41],[23,12],
-      [50,39],[48,14],[28,25],[30,43],[32,16],[34,52],
-    ];
-    final vaA = <String>{};
-    for (final a in ar) {
-      final c1 = p[a[0]], c2 = p[a[1]];
-      if (c1 == c2) return 'Arista con el mismo color en ambos lados (${etiquetas[c1]}).';
-      if (op(c1, c2)) return 'Imposible: arista con colores opuestos (${etiquetas[c1]}-${etiquetas[c2]}).';
-      final h = ([c1, c2]..sort()).join('-');
-      if (vaA.contains(h)) return 'Pieza duplicada: arista ${etiquetas[c1]}-${etiquetas[c2]}.';
-      vaA.add(h);
-    }
-    const es = [
-      [0,47,36],[2,45,11],[6,18,38],[8,20,9],
-      [27,24,44],[29,26,15],[33,53,42],[35,51,17],
-    ];
-    final vaE = <String>{};
-    for (final e in es) {
-      final c1=p[e[0]], c2=p[e[1]], c3=p[e[2]];
-      if (c1==c2||c1==c3||c2==c3) return 'Esquina con colores repetidos.';
-      if (op(c1,c2)||op(c1,c3)||op(c2,c3)) return 'Imposible: esquina con colores opuestos.';
-      final h = ([c1,c2,c3]..sort()).join('-');
-      if (vaE.contains(h)) return 'Pieza duplicada: esquina ${etiquetas[c1]}-${etiquetas[c2]}-${etiquetas[c3]}.';
-      vaE.add(h);
-    }
-    return null;
   }
 
   void _snack(String msg, {required bool esError}) {
@@ -187,9 +156,7 @@ class PantallaIngresoManual3x3 extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Instanciamos el controlador local
     final ctrl = Get.put(IngresoManual3x3Controller());
-    
     final dark = Get.isDarkMode;
     final txtColor = dark ? Colors.white : Colors.black87;
 
@@ -265,30 +232,32 @@ class PantallaIngresoManual3x3 extends StatelessWidget {
               builder: (_) => _buildPaleta(dark, context, ctrl),
             ),
 
-            // Botón Resolver
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-              child: SizedBox(
-                width: double.infinity, height: 52,
-                child: Obx(() {
-                  final calculando = ctrl.calculando.value;
-                  return FilledButton.icon(
-                    onPressed: (calculando || !ctrl.completo) ? null : () {
-                      Get.find<GestorConfiguracion>().ejecutarVibracion();
-                      ctrl.resolver();
-                    },
-                    icon: calculando
-                        ? const SizedBox(width: 20, height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                        : const Icon(Icons.auto_awesome),
-                    label: Text(calculando ? 'CALCULANDO...' : 'RESOLVER',
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, letterSpacing: 1.5)),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.green.shade600,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    ),
-                  );
-                }),
+            // ─── BOTÓN RESOLVER (Corregido con GetBuilder) ───
+            GetBuilder<IngresoManual3x3Controller>(
+              builder: (_) => Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                child: SizedBox(
+                  width: double.infinity, height: 52,
+                  child: Obx(() {
+                    final calculando = ctrl.calculando.value;
+                    return FilledButton.icon(
+                      onPressed: (calculando || !ctrl.completo) ? null : () {
+                        Get.find<GestorConfiguracion>().ejecutarVibracion();
+                        ctrl.resolver();
+                      },
+                      icon: calculando
+                          ? const SizedBox(width: 20, height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.auto_awesome),
+                      label: Text(calculando ? 'CALCULANDO...' : 'RESOLVER',
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, letterSpacing: 1.5)),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.green.shade600,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                    );
+                  }),
+                ),
               ),
             ),
 
@@ -298,9 +267,6 @@ class PantallaIngresoManual3x3 extends StatelessWidget {
     );
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // Cruz 2D en su orientación natural (se rota externamente)
-  // ─────────────────────────────────────────────────────────────
   Widget _buildCruz(double cell, bool dark, Color txtColor, IngresoManual3x3Controller ctrl) {
     final gap = cell * 0.13;
     final bs = cell * 3 + gap * 2;

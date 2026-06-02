@@ -28,7 +28,25 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // 👇 AÑADIR ESTO EXACTAMENTE AQUÍ (Dentro de defaultConfig) 👇
+        externalNativeBuild {
+            cmake {
+                cppFlags("-std=c++17")
+                abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86_64"))
+            }
+        }
+        // 👆 FIN DE LO AÑADIDO 👆
     }
+
+    // 👇 AÑADIR ESTO EXACTAMENTE AQUÍ (Dentro de android, debajo de defaultConfig) 👇
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/qbik_solver/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+    // 👆 FIN DE LO AÑADIDO 👆
 
     buildTypes {
         release {
