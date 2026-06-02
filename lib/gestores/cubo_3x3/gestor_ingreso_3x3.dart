@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import '../../modelos/estado_cubo_3x3.dart';
 
 class GestorIngreso3x3 extends GetxController {
   // 6 caras, cada una con 9 piezas (3x3).
@@ -125,5 +126,40 @@ class GestorIngreso3x3 extends GetxController {
       caraActual--;
       update(); // Reemplaza notifyListeners()
     }
+  }
+
+  EstadoCubo3x3 generarEstadoMatematico() {
+    // Tu UI tiene el orden: 0:Blanco, 1:Verde, 2:Rojo, 3:Amarillo, 4:Azul, 5:Naranja
+    // El motor EXIGE: U, R, F, D, L, B
+    
+    // Reordenamos los índices de tus caras para que coincidan con Kociemba
+    List<int> ordenCaras = [
+      0, // U (Blanco)
+      2, // R (Rojo)
+      1, // F (Verde)
+      3, // D (Amarillo)
+      5, // L (Naranja)
+      4  // B (Azul)
+    ];
+
+    // Convertimos los colores físicos a los enteros que exige EstadoCubo3x3 (0 a 5)
+    int colorAInt(Color? c) {
+      if (c == Colors.white) return 0;   // U
+      if (c == Colors.red) return 1;     // R
+      if (c == Colors.green) return 2;   // F
+      if (c == Colors.yellow) return 3;  // D
+      if (c == Colors.orange) return 4;  // L
+      if (c == Colors.blue) return 5;    // B
+      return 0; // Fallback de seguridad
+    }
+
+    List<int> pegatinas = [];
+    for (int i in ordenCaras) {
+      for (Color? color in caras[i]) {
+        pegatinas.add(colorAInt(color));
+      }
+    }
+
+    return EstadoCubo3x3(pegatinas);
   }
 }

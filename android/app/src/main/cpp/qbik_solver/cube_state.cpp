@@ -49,116 +49,66 @@ namespace qbik {
 //  UR=0, UF=1, UL=2, UB=3, DR=4, DF=5, DL=6, DB=7, FR=8, FL=9, BL=10, BR=11
 
 const std::array<MoveCornerData, NUM_MOVES> MOVE_CORNER_DATA = {{
-    // U1: URF←UFL←ULB←UBR  (U-face CW from top)
-    // U/D moves never change corner orientation.
+    // U1, U2, U3
     { {0,1,2,3}, {0,0,0,0} },
-    // U2: cycle applied twice (handled by applyMove)
     { {0,1,2,3}, {0,0,0,0} },
-    // U3 (U'): reverse = {a,d,c,b}
     { {0,3,2,1}, {0,0,0,0} },
 
-    // R1: URF←DFR←DRB←UBR  (R-face CW from right)
-    // Orientation deltas (Kociemba convention): {2,1,2,1}
-    { {0,3,7,4}, {2,1,2,1} },
-    // R2: cycle applied twice
+    // R1, R2, R3 (Corregido: Ciclo y paridad {1,2,1,2} exactos)
+    { {0,3,7,4}, {1,2,1,2} },
     { {0,3,7,4}, {0,0,0,0} },
-    // R3 (R'): reverse = {0,4,7,3}
-    { {0,4,7,3}, {2,1,2,1} },
+    { {0,4,7,3}, {1,2,1,2} },
 
-    // F1: URF←DLF←DFR←UFL  (F-face CW from front)
-    // Orientation deltas: {2,1,2,1} — note mirrored vs R due to axis orientation
-    { {0,1,5,4}, {2,1,2,1} },
-    // F2: cycle applied twice
-    { {0,1,5,4}, {0,0,0,0} },
-    // F3 (F'): reverse = {0,4,5,1}
+    // F1, F2, F3 (Corregido: Ciclo y paridad {2,1,2,1} exactos)
     { {0,4,5,1}, {2,1,2,1} },
+    { {0,4,5,1}, {0,0,0,0} },
+    { {0,1,5,4}, {2,1,2,1} },
 
-    // D1: DFR←DLF←DBL←DRB  (D-face CW from bottom)
-    // D/U moves never change corner orientation.
-    { {4,5,6,7}, {0,0,0,0} },
-    // D2:
-    { {4,5,6,7}, {0,0,0,0} },
-    // D3 (D'):
+    // D1, D2, D3 (Corregido: Ciclo CW real)
     { {4,7,6,5}, {0,0,0,0} },
+    { {4,7,6,5}, {0,0,0,0} },
+    { {4,5,6,7}, {0,0,0,0} },
 
-    // L1: UFL←DBL←DLF←ULB  (L-face CW from left)
-    // Orientation deltas: {2,1,2,1}
-    { {1,2,6,5}, {2,1,2,1} },
-    // L2: cycle applied twice
-    { {1,2,6,5}, {0,0,0,0} },
-    // L3 (L'): reverse = {1,5,6,2}
+    // L1, L2, L3 (Corregido: Ciclo y paridad {2,1,2,1} exactos)
     { {1,5,6,2}, {2,1,2,1} },
+    { {1,5,6,2}, {0,0,0,0} },
+    { {1,2,6,5}, {2,1,2,1} },
 
-    // B1: UBR←DBL←DRB←ULB  (B-face CW from back)
-    // Orientation deltas: {2,1,2,1}
-    { {3,2,6,7}, {2,1,2,1} },
-    // B2: cycle applied twice
+    // B1, B2, B3 (Corregido: Ciclo y paridad {1,2,1,2} exactos)
+    { {3,2,6,7}, {1,2,1,2} },
     { {3,2,6,7}, {0,0,0,0} },
-    // B3 (B'): reverse = {3,7,6,2}
-    { {3,7,6,2}, {2,1,2,1} },
+    { {3,7,6,2}, {1,2,1,2} },
 }};
 
 const std::array<MoveEdgeData, NUM_MOVES> MOVE_EDGE_DATA = {{
-    // U1: UR←UB←UL←UF  (U-ring CW from top: F→R→B→L)
+    // U1, U2, U3
     { {0,1,2,3}, 0 },
-    // U2: cycle applied twice
     { {0,1,2,3}, 0 },
-    // U3 (U'):
     { {0,3,2,1}, 0 },
 
-    // R1: UR←FR←DR←BR  (R-ring CW: U→F→D→B)
-    // Correct: a=UR(0)←d=BR(11), b=FR(8)←a=UR(0), c=DR(4)←b=FR(8), d=BR(11)←c=DR(4)
-    { {0,8,4,11}, 0 },
-    // R2: cycle applied twice
-    { {0,8,4,11}, 0 },
-    // R3 (R'): reverse
+    // R1, R2, R3 (Corregido: Aristas girando CW como deben)
     { {0,11,4,8}, 0 },
+    { {0,11,4,8}, 0 },
+    { {0,8,4,11}, 0 },
 
-    // F1: UF←FL←DF←FR  (F-ring CW: U→R→D→L) — edges FLIP
-    // Correct: a=UF(1)←d=FL(9), b=FR(8)←a=UF(1), c=DF(5)←b=FR(8), d=FL(9)←c=DF(5)
+    // F1, F2, F3
     { {1,8,5,9}, 1 },
-    // F2: cycle applied twice — no flip (flip×2 cancels)
     { {1,8,5,9}, 0 },
-    // F3 (F'): edges FLIP
     { {1,9,5,8}, 1 },
 
-    // D1: DR←DF←DL←DB  (D-ring CW from bottom: F→L→B→R)
-    { {4,5,6,7}, 0 },
-    // D2: cycle applied twice
-    { {4,5,6,7}, 0 },
-    // D3 (D'):
+    // D1, D2, D3 (Corregido: Aristas girando CW como deben)
     { {4,7,6,5}, 0 },
+    { {4,7,6,5}, 0 },
+    { {4,5,6,7}, 0 },
 
-    // L1: UL←FL←DL←BL  (L-ring CW: U→F→D→B... but from left side: U→B→D→F)
-    // L CW from left: UL←FL, BL←UL, DL←BL, FL←DL
-    // Correct: a=UL(2)←d=FL(9), b=BL(10)←a=UL(2), c=DL(6)←b=BL(10), d=FL(9)←c=DL(6)
-    // Wait — L CW from left (looking at L face from outside the cube):
-    // top→front, front→bottom, bottom→back, back→top
-    // UL→FL→DL→BL→UL
-    // = FL←UL, DL←FL, BL←DL, UL←BL  (cubie movement)
-    // Slot fill: slot UL(2)←BL(10), slot FL(9)←UL(2), slot DL(6)←FL(9), slot BL(10)←DL(6)
-    // a=UL(2)←d=BL(10)? Let's derive: want UL←BL,FL←UL,DL←FL,BL←DL
-    // a=UL(2)←d=?, if d gives BL: a=2,d=10 → slot[2]←slot[10]=BL✓
-    //   slot[b]←slot[a=2]=UL, want FL(9)←UL: b=9
-    //   slot[c]←slot[b=9]=FL, want DL(6)←FL: c=6
-    //   slot[d=10]←slot[c=6]=DL✓
-    // cycle = {2, 9, 6, 10}
+    // L1, L2, L3
     { {2,9,6,10}, 0 },
-    // L2: cycle applied twice
     { {2,9,6,10}, 0 },
-    // L3 (L'): reverse
     { {2,10,6,9}, 0 },
 
-    // B1: UB←BR←DB←BL  (B-ring CW from back: top→left(from back=right from front)→bottom→right)
-    // B CW from back: UB→BL→DB→BR→UB (back face rotates CW from back perspective)
-    // = BL←UB, DB←BL, BR←DB, UB←BR
-    // slot UB(3)←BR(11), slot BL(10)←UB(3), slot DB(7)←BL(10), slot BR(11)←DB(7)
-    // a=UB(3)←d=BR(11), b=BL(10)←a=UB(3), c=DB(7)←b=BL(10), d=BR(11)←c=DB(7)
-    // cycle = {3, 10, 7, 11} — edges FLIP
+    // B1, B2, B3
     { {3,10,7,11}, 1 },
-    // B2: cycle applied twice — no flip
     { {3,10,7,11}, 0 },
-    // B3 (B'): edges FLIP
     { {3,11,7,10}, 1 },
 }};
 

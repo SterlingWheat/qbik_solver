@@ -88,31 +88,30 @@ class IngresoManual3x3Controller extends GetxController {
 
     calculando.value = true;
     try {
-      // 1. Mapear los colores al formato Kociemba C++ (U R F D L B)
-      // Blanco=0(U), Rojo=1(R), Verde=2(F), Amarillo=3(D), Naranja=4(L), Azul=5(B)
-      const letrasCaras = ['U', 'R', 'F', 'D', 'L', 'B'];
-      final String estadoCuboString = p.map((colorIdx) => letrasCaras[colorIdx]).join('');
+      // 1. Obtienes el estado matemático corregido y perfectamente estructurado
+      EstadoCubo3x3 estadoLimpio = EstadoCubo3x3(p);
 
-      // 2. Llamar al motor nativo C++
-      final resultado = await SolverService.solveCube(estadoCuboString);
+      // 2. Generas la cadena de 54 caracteres para C++ delegando en el modelo
+      String cadenaSolver = estadoLimpio.generarCadenaSolver();
 
-      // 3. Manejar validación (C++ detecta piezas mal giradas, colores duplicados, etc.)
+      // 3. Llamas a tu servicio real
+      final resultado = await SolverService.solveCube(cadenaSolver);
+
+      // 4. Manejar validación de errores enviados desde C++
       if (!resultado.valid) {
         _snack(resultado.error.isNotEmpty ? resultado.error : "Cubo configurado incorrectamente.", esError: true);
         return;
       }
 
-      // 4. Caso: Cubo ya resuelto
       if (resultado.solved && resultado.moves.isEmpty) {
         _snack("✅ El cubo ya está resuelto.", esError: false);
         return;
       }
 
-      // 5. Caso: Solución encontrada
-      final estadoInicial = EstadoCubo3x3(p);
+      // 5. Inicias el GestorReproduccion3x3 con el estadoLimpio y los movimientos
       final gestorReproduccion = GestorReproduccion3x3(
-        estadoInicial: estadoInicial,
-        algoritmoSolucion: resultado.moves, // Pasamos la lista de movimientos directos de C++
+        estadoInicial: estadoLimpio,
+        algoritmoSolucion: resultado.moves,
       );
 
       // Saltamos a la pantalla de reproducción 3D
@@ -206,21 +205,20 @@ class PantallaIngresoManual3x3 extends StatelessWidget {
               ),
             ),
 
-            // ── Cruz rotada 90° a la derecha ─────────────────
+            // ── Cruz sin rotar (Mapeo directo) ─────────────────
             Expanded(
               child: LayoutBuilder(builder: (ctx, box) {
-                final double cellPorAncho = box.maxWidth  / 9.6;
-                final double cellPorAlto  = box.maxHeight / 13.0;
+                // Ajustamos las proporciones para la cruz horizontal (4 de ancho x 3 de alto)
+                final double cellPorAncho = box.maxWidth  / 13.0; 
+                final double cellPorAlto  = box.maxHeight / 9.6;  
                 final double cell = min(cellPorAncho, cellPorAlto);
 
                 return Center(
-                  child: RotatedBox(
-                    quarterTurns: 1, // 90° horario
-                    child: FittedBox(
-                      fit: BoxFit.contain,
-                      child: GetBuilder<IngresoManual3x3Controller>(
-                        builder: (_) => _buildCruz(cell, dark, txtColor, ctrl),
-                      ),
+                  // ELIMINAMOS el RotatedBox que corrompía la orientación visual de los datos
+                  child: FittedBox(
+                    fit: BoxFit.contain,
+                    child: GetBuilder<IngresoManual3x3Controller>(
+                      builder: (_) => _buildCruz(cell, dark, txtColor, ctrl),
                     ),
                   ),
                 );
@@ -232,7 +230,7 @@ class PantallaIngresoManual3x3 extends StatelessWidget {
               builder: (_) => _buildPaleta(dark, context, ctrl),
             ),
 
-            // ─── BOTÓN RESOLVER (Corregido con GetBuilder) ───
+            // ─── BOTÓN RESOLVER ───
             GetBuilder<IngresoManual3x3Controller>(
               builder: (_) => Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
