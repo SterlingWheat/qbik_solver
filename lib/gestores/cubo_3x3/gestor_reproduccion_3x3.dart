@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:get/get.dart';
 import '../../modelos/estado_cubo_3x3.dart';
+import '../../gestores/globales/gestor_configuracion.dart';
+import '../../gestores/globales/gestor_voz.dart';
 
 /// Controlador de estado para manejar la "Línea de Tiempo" de la resolución del 3x3.
 /// Actúa como el motor lógico detrás de los controles de Play/Pause/Avanzar/Retroceder.
@@ -11,12 +13,14 @@ class GestorReproduccion3x3 extends GetxController {
   final List<String> algoritmoSolucion;
   
   /// Línea de tiempo pre-calculada con el estado exacto (matemático) del cubo en cada paso.
-  /// Esto permite que el usuario pueda saltar del paso 2 al 40 instantáneamente (O(1)).
   late final List<EstadoCubo3x3> _historialEstados;
 
   int _pasoActual = 0;
   bool _estaReproduciendo = false;
-  Timer? _timerReproduccion;
+  
+  // Utilizamos un ID de ciclo para cancelar bucles asíncronos al pausar, 
+  // reemplazando el antiguo Timer que no esperaba a la voz.
+  int _idReproduccionActual = 0;
 
   GestorReproduccion3x3({
     required EstadoCubo3x3 estadoInicial,
@@ -25,15 +29,19 @@ class GestorReproduccion3x3 extends GetxController {
     _precalcularLineaDeTiempo();
   }
 
-  // En GetX, dispose() se reemplaza por onClose() para el ciclo de vida del controlador
   @override
   void onClose() {
-    _timerReproduccion?.cancel();
+    _estaReproduciendo = false;
+    _idReproduccionActual++;
+    try {
+      Get.find<GestorVoz>().detener();
+    } catch (e) {
+      // Ignorar si el gestor de voz no está instanciado
+    }
     super.onClose();
   }
 
   /// Procesa todo el algoritmo en milisegundos durante la inicialización
-  /// para tener los fotogramas listos para la UI.
   void _precalcularLineaDeTiempo() {
     _historialEstados = [_estadoInicial];
     EstadoCubo3x3 estadoTemporal = _estadoInicial;
@@ -46,27 +54,36 @@ class GestorReproduccion3x3 extends GetxController {
 
   // --- GETTERS PARA LA UI ---
 
-  /// Retorna el estado matemático del cubo en el fotograma exacto actual.
   EstadoCubo3x3 get estadoActual => _historialEstados[_pasoActual];
-
   int get pasoActual => _pasoActual;
   int get totalPasos => algoritmoSolucion.length;
   bool get estaReproduciendo => _estaReproduciendo;
 
-  /// Retorna el movimiento exacto que se debe aplicar en este momento (Ej: "R'")
   String get movimientoActualStr {
     if (_pasoActual == 0) return "Inicio";
     return algoritmoSolucion[_pasoActual - 1];
   }
 
+  // --- LÓGICA DE NARRACIÓN DE VOZ ---
+  
+  Future<void> _narrarPasoActual() async {
+    try {
+      final gestorConfig = Get.find<GestorConfiguracion>();
+      if (gestorConfig.narracionVozActiva.value && _pasoActual > 0) {
+        // Al usar await aquí, la ejecución se detiene matemáticamente hasta que la voz termine de hablar
+        await Get.find<GestorVoz>().narrarMovimiento(movimientoActualStr);
+      }
+    } catch (e) {
+      // Prevenir cuelgues si el gestor de configuración o voz no existen
+    }
+  }
+
   // --- CONTROLES DEL REPRODUCTOR ---
 
-  /// Botón principal de Play/Pause
   void alternarReproduccion() {
     if (_estaReproduciendo) {
       pausar();
     } else {
-      // Si el usuario presiona Play pero ya estamos en el final, reiniciamos desde cero.
       if (_pasoActual >= totalPasos) {
         _pasoActual = 0;
       }
@@ -74,33 +91,61 @@ class GestorReproduccion3x3 extends GetxController {
     }
   }
 
-  void _reproducir() {
+  void _reproducir() async {
     _estaReproduciendo = true;
-    update(); // Reemplaza notifyListeners()
+    _idReproduccionActual++;
+    final int idCiclo = _idReproduccionActual; 
+    update();
 
-    // Reproducción a 1 movimiento por segundo. 
-    // Ideal para que el usuario pueda seguir los pasos con su cubo físico.
-    _timerReproduccion = Timer.periodic(const Duration(milliseconds: 1000), (timer) {
-      if (_pasoActual < totalPasos) {
-        _pasoActual++;
-        update(); // Reemplaza notifyListeners()
+    // Narramos el paso en el que estamos antes de empezar a avanzar si reanudamos a la mitad
+    if (_pasoActual > 0) {
+      await _narrarPasoActual();
+    }
+
+    // Bucle asíncrono inteligente
+    while (_estaReproduciendo && _pasoActual < totalPasos && _idReproduccionActual == idCiclo) {
+      
+      // Pequeña pausa natural para que el usuario procese visualmente el movimiento anterior
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (!_estaReproduciendo || _idReproduccionActual != idCiclo) break;
+
+      _pasoActual++;
+      update();
+
+      final bool vozActiva = Get.find<GestorConfiguracion>().narracionVozActiva.value;
+      
+      if (vozActiva) {
+        // El bucle se detiene automáticamente aquí hasta que se termine de dictar el movimiento
+        await _narrarPasoActual();
       } else {
-        pausar(); // Auto-stop al terminar el algoritmo
+        // Reproducción a 1 movimiento por segundo si la voz está apagada
+        await Future.delayed(const Duration(milliseconds: 1000));
       }
-    });
+    }
+
+    // Auto-stop al terminar el algoritmo
+    if (_pasoActual >= totalPasos && _idReproduccionActual == idCiclo) {
+      pausar();
+    }
   }
 
   void pausar() {
-    _timerReproduccion?.cancel();
     _estaReproduciendo = false;
-    update(); // Reemplaza notifyListeners()
+    _idReproduccionActual++; // Rompe el bucle while
+    try {
+      Get.find<GestorVoz>().detener();
+    } catch (e) {
+      // Ignorar
+    }
+    update();
   }
 
   void avanzar() {
-    pausar(); // Pausar siempre la reproducción automática al interactuar manualmente
+    pausar(); 
     if (_pasoActual < totalPasos) {
       _pasoActual++;
-      update(); // Reemplaza notifyListeners()
+      _narrarPasoActual(); 
+      update();
     }
   }
 
@@ -108,16 +153,17 @@ class GestorReproduccion3x3 extends GetxController {
     pausar();
     if (_pasoActual > 0) {
       _pasoActual--;
-      update(); // Reemplaza notifyListeners()
+      _narrarPasoActual(); 
+      update();
     }
   }
 
-  /// Conecta el Slider (barra de progreso) de la UI con el estado del gestor.
   void saltarA(int paso) {
     pausar();
     if (paso >= 0 && paso <= totalPasos) {
       _pasoActual = paso;
-      update(); // Reemplaza notifyListeners()
+      _narrarPasoActual(); 
+      update();
     }
   }
 }
