@@ -9,6 +9,8 @@ import '../views/ingreso/pantalla_ingreso_manual_2x2.dart';
 import '../views/ingreso/pantalla_ingreso_manual_3x3.dart';
 import '../views/ingreso/pantalla_escaner_2x2.dart';
 import '../views/ingreso/pantalla_camara_2x2.dart';
+import '../views/ingreso/pantalla_escaner_3x3.dart'; // NUEVO IMPORT
+import '../views/ingreso/pantalla_camara_3x3.dart'; // NUEVO IMPORT
 import '../views/solucion/pantalla_solucion_pasos_2x2.dart';
 import '../views/solucion/pantalla_solucion_pasos_3x3.dart';
 import 'rutas_app.dart';
@@ -57,6 +59,16 @@ abstract class PaginasApp {
       // Recupera el String 'nombreCara' enviado desde el escáner
       page: () => PantallaCamara2x2(nombreCara: Get.arguments as String),
     ),
+    GetPage(
+      name: RutasApp.escaner3x3,
+      page: () => const PantallaEscaner3x3(),
+    ),
+    GetPage(
+      name: RutasApp.camara3x3,
+      // El 3x3 envía un mapa con {'indiceCara': X, 'nombreCara': Y}
+      page: () => PantallaCamara3x3(nombreCara: (Get.arguments as Map)['nombreCara'] as String),
+    ),
+
     GetPage(
       name: RutasApp.solucionPasos2x2,
       // Recupera el gestor de reproducción instanciado para el flujo de pasos

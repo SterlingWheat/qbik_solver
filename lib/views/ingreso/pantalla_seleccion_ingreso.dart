@@ -85,17 +85,9 @@ class PantallaSeleccionIngreso extends StatelessWidget {
                     alPresionar: () {
                       if (tipoCubo == 'Cubo 2x2') {
                         Get.toNamed('/escaner-2x2');
-                      } else {
-                        // Reemplazo del ScaffoldMessenger por Get.snackbar
-                        Get.snackbar(
-                          'En desarrollo',
-                          'El escáner IA para el cubo 3x3 estará disponible en la próxima actualización.',
-                          snackPosition: SnackPosition.BOTTOM,
-                          backgroundColor: esOscuro ? Colors.grey[800] : Colors.grey[200],
-                          colorText: colorTexto,
-                          margin: const EdgeInsets.all(16),
-                          duration: const Duration(seconds: 3),
-                        );
+                      } else if (tipoCubo == 'Cubo 3x3') {
+                        // Ahora navega a la nueva pantalla del escáner 3x3
+                        Get.toNamed('/escaner-3x3');
                       }
                     },
                   ),
