@@ -1,73 +1,84 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// Gestor de estado para el ingreso manual del cubo 2x2.
-/// Maneja la lógica de la paleta de colores y el estado de las 24 pegatinas en formato lineal.
-class GestorIngreso2x2 extends GetxController {
-  // Arreglo lineal de 24 posiciones para el cubo en formato cruz (Net 2D).
-  final List<Color?> _pegatinas = List.filled(24, null);
+/// Clase de estado inmutable
+class Ingreso2x2State {
+  final List<Color?> pegatinas;
+  final Color? colorSeleccionado;
 
-  List<Color?> get pegatinas => List.unmodifiable(_pegatinas);
+  Ingreso2x2State({
+    required this.pegatinas,
+    this.colorSeleccionado,
+  });
 
-  // El color que el usuario tiene actualmente seleccionado en la paleta inferior
-  Color? _colorSeleccionado;
-  Color? get colorSeleccionado => _colorSeleccionado;
+  Ingreso2x2State copyWith({
+    List<Color?>? pegatinas,
+    Color? colorSeleccionado,
+  }) {
+    return Ingreso2x2State(
+      pegatinas: pegatinas ?? this.pegatinas,
+      colorSeleccionado: colorSeleccionado ?? this.colorSeleccionado,
+    );
+  }
+}
 
-  /// Cambia el color activo en el "pincel" del usuario
-  void seleccionarColor(Color color) {
-    _colorSeleccionado = color;
-    update(); // Reemplaza notifyListeners()
+/// Gestor de estado para el ingreso manual 2x2.
+class GestorIngreso2x2 extends Notifier<Ingreso2x2State> {
+  
+  @override
+  Ingreso2x2State build() {
+    return Ingreso2x2State(
+      pegatinas: List.filled(24, null),
+      colorSeleccionado: null,
+    );
   }
 
-  /// Pinta una pegatina específica en el índice [0-23] con límite de 4 colores
+  void seleccionarColor(Color color) {
+    state = state.copyWith(colorSeleccionado: color);
+  }
+
   void pintarPegatina(int indice) {
-    if (_colorSeleccionado != null) {
+    if (state.colorSeleccionado != null) {
+      final nuevasPegatinas = List<Color?>.from(state.pegatinas);
       
-      // Comportamiento de borrador: Si tocas una pieza que ya tiene el color seleccionado, la despinta
-      if (_pegatinas[indice] == _colorSeleccionado) {
-        _pegatinas[indice] = null;
-        update(); // Reemplaza notifyListeners()
+      // Comportamiento de borrador
+      if (nuevasPegatinas[indice] == state.colorSeleccionado) {
+        nuevasPegatinas[indice] = null;
+        state = state.copyWith(pegatinas: nuevasPegatinas);
         return;
       }
 
-      // Validar límite máximo de 4 pegatinas por color
-      int cantidadActual = _pegatinas.where((c) => c == _colorSeleccionado).length;
-      
-      if (cantidadActual >= 4) {
-        return; // Ignora el toque porque ya hay 4 piezas de este color
-      }
+      // Validar límite
+      int cantidadActual = nuevasPegatinas.where((c) => c == state.colorSeleccionado).length;
+      if (cantidadActual >= 4) return;
 
-      _pegatinas[indice] = _colorSeleccionado;
-      update(); // Reemplaza notifyListeners()
+      nuevasPegatinas[indice] = state.colorSeleccionado;
+      state = state.copyWith(pegatinas: nuevasPegatinas);
     }
   }
 
-  /// Borra todas las pegatinas (botón de reinicio)
   void limpiarTodo() {
-    for (int i = 0; i < 24; i++) {
-      _pegatinas[i] = null;
-    }
-    update(); // Reemplaza notifyListeners()
+    state = state.copyWith(pegatinas: List.filled(24, null));
   }
 
-  /// Función didáctica/de pruebas: Llena el cubo en su estado resuelto perfecto
   void llenarResuelto() {
-    // Orden WCA: U=Blanco, R=Rojo, F=Verde, D=Amarillo, L=Naranja, B=Azul
     final colores = [
       Colors.white, Colors.red, Colors.green,
       Colors.yellow, Colors.orange, Colors.blue
     ];
+    final nuevasPegatinas = List<Color?>.filled(24, null);
     
     for (int cara = 0; cara < 6; cara++) {
       for (int i = 0; i < 4; i++) {
-        _pegatinas[cara * 4 + i] = colores[cara];
+        nuevasPegatinas[cara * 4 + i] = colores[cara];
       }
     }
-    update(); // Reemplaza notifyListeners()
+    state = state.copyWith(pegatinas: nuevasPegatinas);
   }
 
-  /// Verifica si el usuario ya llenó los 24 cuadros
   bool estaCompleto() {
-    return !_pegatinas.contains(null);
+    return !state.pegatinas.contains(null);
   }
 }
+
+final gestorIngreso2x2Provider = NotifierProvider.autoDispose<GestorIngreso2x2, Ingreso2x2State>(GestorIngreso2x2.new);

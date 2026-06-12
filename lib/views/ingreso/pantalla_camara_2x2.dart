@@ -1,381 +1,168 @@
-import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
-import 'package:get/get.dart';
-import 'package:image/image.dart' as img; 
-import '../../servicios/ia/servicio_gemini_vision.dart';
-import '../../servicios/ia/servicio_ia_vision.dart'; 
-import '../../gestores/globales/gestor_configuracion.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
-class Camara2x2Controller extends GetxController with WidgetsBindingObserver {
-  CameraController? controlador;
-  bool camaraInicializada = false;
-  List<Color>? coloresDetectados; 
-  List<Color>? coloresOriginales; // Memoria para detectar correcciones manuales
-  bool _procesandoFotograma = false;
+import '../../gestores/cubo_2x2/gestor_escaner_2x2.dart';
+import '../../providers/camara_2x2_provider.dart';
 
-  bool get estaProcesando => _procesandoFotograma;
+class PantallaCamara2x2 extends ConsumerWidget {
+  const PantallaCamara2x2({super.key});
 
   @override
-  void onInit() {
-    super.onInit();
-    WidgetsBinding.instance.addObserver(this);
-    _inicializarCamara();
-  }
-
-  @override
-  void onClose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _cerrarCamaraSegura();
-    super.onClose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
-      _cerrarCamaraSegura();
-    } else if (state == AppLifecycleState.resumed) {
-      if (!camaraInicializada) _inicializarCamara();
-    }
-  }
-
-  Future<void> _inicializarCamara() async {
-    if (controlador != null) return;
-    try {
-      final cameras = await availableCameras();
-      final cameraTrasera = cameras.firstWhere(
-        (cam) => cam.lensDirection == CameraLensDirection.back,
-        orElse: () => cameras.first,
-      );
-
-      CameraController nuevoControlador = CameraController(
-        cameraTrasera, ResolutionPreset.high, enableAudio: false, imageFormatGroup: ImageFormatGroup.jpeg, 
-      );
-
-      await nuevoControlador.initialize();
-      await nuevoControlador.setFlashMode(FlashMode.off);
-      await nuevoControlador.setFocusMode(FocusMode.locked);
-      await nuevoControlador.setExposureOffset(-0.5); 
-
-      controlador = nuevoControlador;
-      camaraInicializada = true;
-      update(['camara']);
-    } catch (e) {
-      debugPrint("Error al inicializar la cámara: $e");
-    }
-  }
-
-  Future<void> capturarFoto() async {
-    if (_procesandoFotograma || controlador == null || !controlador!.value.isInitialized) return;
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Escuchamos el estado del provider de la cámara (el que sí llama a Gemini/YOLO)
+    final camaraState = ref.watch(camara2x2Provider);
+    final camaraNotifier = ref.read(camara2x2Provider.notifier);
     
-    final config = Get.find<GestorConfiguracion>();
-    config.ejecutarVibracion();
-    
-    _procesandoFotograma = true;
-    coloresDetectados = null;
-    coloresOriginales = null;
-    update(['resultados']);
-
-    try {
-      final XFile archivoFoto = await controlador!.takePicture();
-      final bytesOriginales = await archivoFoto.readAsBytes();
-
-      img.Image? imagenOriginal = img.decodeImage(bytesOriginales);
-      
-      if (imagenOriginal != null) {
-        int ladoMenor = imagenOriginal.width < imagenOriginal.height ? imagenOriginal.width : imagenOriginal.height;
-        int tamanoRecorte = (ladoMenor * 0.7).toInt(); 
-        int offsetX = (imagenOriginal.width - tamanoRecorte) ~/ 2;
-        int offsetY = (imagenOriginal.height - tamanoRecorte) ~/ 2;
-
-        img.Image imagenRecortada = img.copyCrop(imagenOriginal, x: offsetX, y: offsetY, width: tamanoRecorte, height: tamanoRecorte);
-        final bytesListos = img.encodeJpg(imagenRecortada);
-        List<Color>? colores;
-
-        if (config.usarGeminiAPI.value) {
-          final servicioGemini = Get.find<ServicioGeminiVision>();
-          colores = await servicioGemini.procesarFoto2x2(bytesListos);
-        } else {
-          final servicioIA = Get.find<ServicioIAVision>();
-          colores = await servicioIA.procesarImagenEstatica(bytesListos, tipoCubo: 2);
-        }
-
-        if (colores != null && colores.length == 4) {
-          coloresDetectados = colores;
-          coloresOriginales = List.from(colores); // Almacena para el entrenamiento
-        } else {
-          _mostrarError();
-        }
-      } else {
-         _mostrarError();
-      }
-    } catch (e) {
-      _mostrarError();
-    } finally {
-      _procesandoFotograma = false;
-      update(['resultados']);
-    }
-  }
-
-  void _mostrarError() {
-     Get.snackbar('Lectura imprecisa', 'Acerca más el cubo al recuadro de 2x2, evita reflejos y asegúrate de tener buena luz.', backgroundColor: Colors.red.shade800, colorText: Colors.white, snackPosition: SnackPosition.TOP);
-  }
-
-  Future<void> _cerrarCamaraSegura() async {
-    if (controlador != null) {
-      try {
-        final CameraController cam = controlador!;
-        controlador = null; 
-        camaraInicializada = false;
-        update(['camara']); 
-        await cam.dispose(); 
-      } catch (e) {}
-    }
-  }
-
-  // --- NUEVA LÓGICA DE CORRECCIÓN ---
-  void cambiarColorSticker(int index, Color nuevoColor) {
-    if (coloresDetectados != null) {
-      coloresDetectados![index] = nuevoColor;
-      update(['resultados']);
-    }
-  }
-
-  Future<void> aceptarLectura() async {
-  final config = Get.find<GestorConfiguracion>();
-  config.ejecutarVibracion();
-  
-  if (coloresDetectados != null) {
-    _procesandoFotograma = true; 
-    update(['resultados']);
-    
-    // 1. Registrar aprendizaje en la memoria local
-    if (!config.usarGeminiAPI.value && coloresOriginales != null) {
-      Get.find<ServicioIAVision>().registrarCorrecciones(coloresOriginales!, coloresDetectados!);
-    }
-
-    final resultadosFinales = coloresDetectados; 
-    
-    // 2. Apagar el hardware de la cámara primero
-    await _cerrarCamaraSegura(); 
-    
-    // 3. 🔥 FIX CRÍTICO: Pequeña pausa asíncrona para que el hilo nativo de Android se limpie antes de salir
-    await Future.delayed(const Duration(milliseconds: 150));
-    
-    // 4. Retornar los datos a la pantalla del escáner
-    Get.back(result: resultadosFinales); 
-  }
-}
-
-  Future<void> cancelarYVolver() async {
-    Get.find<GestorConfiguracion>().ejecutarVibracion();
-    _procesandoFotograma = true;
-    update(['resultados']);
-    await _cerrarCamaraSegura(); 
-    Get.back(); 
-  }
-
-  Future<void> limpiarLectura() async {
-    Get.find<GestorConfiguracion>().ejecutarVibracion();
-    coloresDetectados = null;
-    coloresOriginales = null;
-    update(['resultados']);
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════
-
-class PantallaCamara2x2 extends StatelessWidget {
-  final String nombreCara;
-
-  const PantallaCamara2x2({super.key, required this.nombreCara});
-
-  @override
-  Widget build(BuildContext context) {
-    final ctrl = Get.put(Camara2x2Controller());
-    final config = Get.find<GestorConfiguracion>(); 
-    final esOscuro = Get.isDarkMode;
+    // Recuperamos qué cara seleccionó el usuario
+    final indiceCara = ref.watch(caraActivaScanner2x2Provider);
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: GetBuilder<Camara2x2Controller>(
-        id: 'camara',
-        builder: (_) {
-          if (!ctrl.camaraInicializada || ctrl.controlador == null) {
-            return const Center(child: CircularProgressIndicator(color: Colors.blueAccent));
-          }
+      body: SafeArea(
+        child: Stack(
+          children: [
+            // 1. Vista de cámara (Solo si no hemos procesado aún una imagen)
+            if (camaraState.camaraInicializada && camaraState.controlador != null && camaraState.coloresDetectados == null)
+              SizedBox.expand(child: CameraPreview(camaraState.controlador!))
+            else if (camaraState.coloresDetectados == null)
+              const Center(child: CircularProgressIndicator(color: Colors.greenAccent)),
 
-          final anchoPantalla = Get.width;
-          final tamanoEncuadre = anchoPantalla * 0.75; 
-
-          return Stack(
-            children: [
-              SizedBox(width: double.infinity, height: double.infinity, child: CameraPreview(ctrl.controlador!)),
-              CustomPaint(size: Size.infinite, painter: _PintorOverlayEscaner2x2(tamanoEncuadre)),
+            // 2. Guía Visual (Solo mientras enfocamos)
+            if (camaraState.coloresDetectados == null)
               Center(
                 child: Container(
-                  width: tamanoEncuadre, height: tamanoEncuadre,
-                  decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent, width: 2)),
-                  child: Column(children: [
-                    Expanded(child: _construirFilaEncuadre()),
-                    Expanded(child: _construirFilaEncuadre()),
-                  ]),
-                ),
-              ),
-              SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 16),
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: Obx(() {
-                      bool usaGemini = config.usarGeminiAPI.value;
-                      return Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(20)),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(usaGemini ? Icons.cloud_sync_rounded : Icons.memory, color: usaGemini ? Colors.blueAccent : Colors.greenAccent, size: 16),
-                            const SizedBox(width: 8),
-                            Text(usaGemini ? "Motor Gemini 2x2 (Nube)" : "Híbrido 2x2 Offline + KNN", style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
-                          ],
-                        ),
-                      );
-                    }),
-                  ),
-                ),
-              ),
-              SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: CircleAvatar(backgroundColor: Colors.black54, child: IconButton(icon: const Icon(Icons.arrow_back_rounded, color: Colors.white), onPressed: ctrl.cancelarYVolver)),
-                ),
-              ),
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+                  width: 250, height: 250,
                   decoration: BoxDecoration(
-                    color: esOscuro ? Colors.grey[900] : Colors.white,
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
-                    boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.2), blurRadius: 20)],
+                    border: Border.all(color: Colors.greenAccent, width: 3),
+                    borderRadius: BorderRadius.circular(12),
                   ),
+                  child: GridView.builder(
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2),
+                    itemCount: 4,
+                    itemBuilder: (context, index) => Container(
+                      decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5), width: 1)),
+                    ),
+                  ),
+                ),
+              ),
+
+            // 3. PANTALLA DE REVISIÓN (Aparece cuando la IA devuelve los colores)
+            if (camaraState.coloresDetectados != null)
+              Container(
+                color: Colors.black.withOpacity(0.9),
+                child: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text("ESCANEANDO CARA", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey[500], letterSpacing: 1.5)),
-                      const SizedBox(height: 4),
-                      Text(nombreCara, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: Colors.blueAccent)),
-                      const SizedBox(height: 24),
-                      GetBuilder<Camara2x2Controller>(
-                        id: 'resultados',
-                        builder: (_) {
-                          if (ctrl.coloresDetectados != null && ctrl.coloresDetectados!.length == 4) {
-                            return Column(
-                              children: [
-                                Text("Toca un color para corregirlo", style: TextStyle(fontSize: 12, color: Colors.grey[500])),
-                                const SizedBox(height: 8),
-                                Container(
-                                  width: 120, height: 120,
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: BoxDecoration(color: esOscuro ? Colors.black26 : Colors.grey[200], borderRadius: BorderRadius.circular(12)),
-                                  child: Column(
-                                    children: [
-                                      Expanded(child: Row(children: [
-                                        _construirMiniSticker(0, ctrl.coloresDetectados![0], ctrl),
-                                        _construirMiniSticker(1, ctrl.coloresDetectados![1], ctrl),
-                                      ])),
-                                      Expanded(child: Row(children: [
-                                        _construirMiniSticker(2, ctrl.coloresDetectados![2], ctrl),
-                                        _construirMiniSticker(3, ctrl.coloresDetectados![3], ctrl),
-                                      ])),
-                                    ],
-                                  ),
+                      const Text("Revisa los colores", style: TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 32),
+                      
+                      // Cubo detectado interactivo
+                      Container(
+                        width: 200, height: 200,
+                        decoration: BoxDecoration(border: Border.all(color: Colors.black, width: 4), borderRadius: BorderRadius.circular(8)),
+                        child: GridView.builder(
+                          physics: const NeverScrollableScrollPhysics(),
+                          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 4, mainAxisSpacing: 4),
+                          itemCount: 4,
+                          itemBuilder: (context, index) {
+                            return GestureDetector(
+                              onTap: () => _rotarColorManejoError(index, camaraState.coloresDetectados![index], camaraNotifier),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: camaraState.coloresDetectados![index],
+                                  borderRadius: BorderRadius.circular(4)
                                 ),
-                                const SizedBox(height: 16),
-                                Row(
-                                  children: [
-                                    Expanded(flex: 1, child: OutlinedButton(onPressed: ctrl.limpiarLectura, style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))), child: const Icon(Icons.refresh_rounded))),
-                                    const SizedBox(width: 12),
-                                    Expanded(flex: 3, child: FilledButton.icon(onPressed: ctrl.aceptarLectura, icon: const Icon(Icons.check_circle_rounded), label: const Text("ACEPTAR"), style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), backgroundColor: Colors.green.shade600, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))))),
-                                  ],
-                                )
-                              ],
+                              ),
                             );
-                          } else if (ctrl.estaProcesando) {
-                            return const CircularProgressIndicator();
-                          } else {
-                            return SizedBox(width: double.infinity, height: 60, child: FilledButton.icon(onPressed: ctrl.capturarFoto, icon: const Icon(Icons.camera_alt_rounded), label: const Text("CAPTURAR FOTO"), style: FilledButton.styleFrom(backgroundColor: Colors.blueAccent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)))));
-                          }
-                        }
+                          },
+                        ),
                       ),
+                      const SizedBox(height: 24),
+                      const Text("Toca un color para corregirlo si la IA falló", style: TextStyle(color: Colors.white70, fontSize: 16)),
+                      const SizedBox(height: 48),
+                      
+                      // Botones de acción
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () => camaraNotifier.limpiarLectura(),
+                            icon: const Icon(Icons.refresh, color: Colors.white),
+                            label: const Text("Reintentar", style: TextStyle(color: Colors.white, fontSize: 16)),
+                            style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.white), padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12)),
+                          ),
+                          const SizedBox(width: 20),
+                          FilledButton.icon(
+                            onPressed: () async {
+                              // Aceptamos la lectura, la guardamos en el gestor y volvemos a la cruz
+                              final coloresFinales = await camaraNotifier.aceptarLectura();
+                              if (coloresFinales != null) {
+                                ref.read(gestorEscaner2x2Provider.notifier).guardarCaraEscaneada(indiceCara, coloresFinales);
+                                if (context.mounted) context.pop();
+                              }
+                            },
+                            icon: const Icon(Icons.check_rounded, size: 24),
+                            label: const Text("Aceptar", style: TextStyle(fontSize: 16)),
+                            style: FilledButton.styleFrom(backgroundColor: Colors.green, padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12)),
+                          ),
+                        ],
+                      )
                     ],
                   ),
                 ),
               ),
-            ],
-          );
-        }
-      ),
-    );
-  }
 
-  Widget _construirFilaEncuadre() {
-    return Row(children: [
-      Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5))))),
-      Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.greenAccent.withOpacity(0.5))))),
-    ]);
-  }
-
-  Widget _construirMiniSticker(int index, Color color, Camara2x2Controller ctrl) {
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => _mostrarPaletaCorreccion(index, ctrl),
-        child: Container(
-          margin: const EdgeInsets.all(1.5),
-          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3), border: Border.all(color: Colors.black26, width: 1)),
-        ),
-      ),
-    );
-  }
-
-  void _mostrarPaletaCorreccion(int index, Camara2x2Controller ctrl) {
-    Get.bottomSheet(
-      Container(
-        padding: const EdgeInsets.all(24),
-        decoration: BoxDecoration(color: Get.theme.scaffoldBackgroundColor, borderRadius: const BorderRadius.vertical(top: Radius.circular(24))),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text("Corregir Color", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 20),
-            Wrap(
-              spacing: 20, runSpacing: 20, alignment: WrapAlignment.center,
-              children: [Colors.white, Colors.red, Colors.green, Colors.yellow, Colors.orange, Colors.blue].map((c) => GestureDetector(
-                onTap: () {
-                  ctrl.cambiarColorSticker(index, c);
-                  Get.back();
-                },
-                child: Container(width: 56, height: 56, decoration: BoxDecoration(color: c, shape: BoxShape.circle, border: Border.all(color: Colors.black38, width: 2), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4, offset: Offset(2, 2))])),
-              )).toList(),
-            ),
+            // 4. Botón de captura y UI superior (Oculto durante la revisión)
+            if (camaraState.coloresDetectados == null) ...[
+              Positioned(
+                top: 16, left: 16,
+                child: IconButton(
+                  icon: const Icon(Icons.close_rounded, color: Colors.white, size: 32),
+                  onPressed: () => context.pop(),
+                ),
+              ),
+              const Positioned(
+                top: 24, left: 0, right: 0,
+                child: Center(
+                  child: Text(
+                    'Alinea la cara del cubo',
+                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold, shadows: [Shadow(color: Colors.black54, blurRadius: 4)]),
+                  ),
+                ),
+              ),
+              Positioned(
+                bottom: 40, left: 0, right: 0,
+                child: Center(
+                  child: camaraState.estaProcesando
+                      ? const CircularProgressIndicator(color: Colors.greenAccent)
+                      : GestureDetector(
+                          onTap: () => camaraNotifier.capturarFoto(),
+                          child: Container(
+                            width: 76, height: 76,
+                            decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 4), color: Colors.white.withOpacity(0.2)),
+                            child: Center(
+                              child: Container(width: 56, height: 56, decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.white)),
+                            ),
+                          ),
+                        ),
+                ),
+              ),
+            ]
           ],
         ),
       ),
     );
   }
-}
 
-class _PintorOverlayEscaner2x2 extends CustomPainter {
-  final double tamanoEncuadre;
-  _PintorOverlayEscaner2x2(this.tamanoEncuadre);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final backgroundPaint = Paint()..color = Colors.black.withOpacity(0.65);
-    final outerRect = Rect.fromLTWH(0, 0, size.width, size.height);
-    final innerRect = Rect.fromCenter(center: Offset(size.width / 2, size.height / 2), width: tamanoEncuadre, height: tamanoEncuadre);
-    final path = Path()..fillType = PathFillType.evenOdd..addRect(outerRect)..addRRect(RRect.fromRectAndRadius(innerRect, const Radius.circular(12)));
-    canvas.drawPath(path, backgroundPaint);
+  // Permite al usuario rotar entre los 6 colores oficiales si hay un error de lectura
+  void _rotarColorManejoError(int index, Color colorActual, Camara2x2Notifier notifier) {
+    final paleta = [Colors.white, Colors.yellow, Colors.red, Colors.orange, Colors.blue, Colors.green];
+    int idxActual = paleta.indexOf(colorActual);
+    Color colorSiguiente = (idxActual == -1 || idxActual == paleta.length - 1) ? paleta[0] : paleta[idxActual + 1];
+    notifier.cambiarColorSticker(index, colorSiguiente);
   }
-  @override bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

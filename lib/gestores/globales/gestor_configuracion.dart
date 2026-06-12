@@ -1,97 +1,126 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:get/get.dart';
-import 'package:connectivity_plus/connectivity_plus.dart'; // 🔥 Importación necesaria
-import 'dart:async';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 
-class GestorConfiguracion extends GetxController {
-  var esTemaOscuro = true.obs;
-  var vibracionActiva = true.obs;
-  var usarGeminiAPI = false.obs;
+// Importamos la llave global del router (creada en el archivo 1) para lanzar Snackbars
+import '../../providers/router_provider.dart';
 
-  // Suscripción para escuchar cambios de red en tiempo real
-  late StreamSubscription<List<ConnectivityResult>> _suscripcionConectividad;
+/// Clase inmutable que almacena las preferencias del usuario.
+/// (Nota: El tema oscuro se maneja ahora desde tema_provider.dart)
+class ConfiguracionState {
+  final bool vibracionActiva;
+  final bool usarGeminiAPI;
+  final bool narracionVozActiva;
+
+  ConfiguracionState({
+    this.vibracionActiva = true,
+    this.usarGeminiAPI = false,
+    this.narracionVozActiva = true,
+  });
+
+  ConfiguracionState copyWith({
+    bool? vibracionActiva,
+    bool? usarGeminiAPI,
+    bool? narracionVozActiva,
+  }) {
+    return ConfiguracionState(
+      vibracionActiva: vibracionActiva ?? this.vibracionActiva,
+      usarGeminiAPI: usarGeminiAPI ?? this.usarGeminiAPI,
+      narracionVozActiva: narracionVozActiva ?? this.narracionVozActiva,
+    );
+  }
+}
+
+/// Gestor de configuraciones generales convertido a Notifier.
+class GestorConfiguracion extends Notifier<ConfiguracionState> {
+  StreamSubscription<List<ConnectivityResult>>? _suscripcionConectividad;
 
   @override
-  void onInit() {
-    super.onInit();
-    
-    // 🔥 ESCUCHADOR EN TIEMPO REAL
-    // Si la app detecta que se fue el internet de repente...
+  ConfiguracionState build() {
+    // 1. Iniciar la escucha de red en tiempo real
     _suscripcionConectividad = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> resultados) {
-      // Si el resultado es 'none' (sin conexión) y Gemini estaba activado:
-      if (resultados.contains(ConnectivityResult.none) && usarGeminiAPI.value) {
-        usarGeminiAPI.value = false; // Lo apaga automáticamente
-        
-        Get.snackbar(
+      if (resultados.contains(ConnectivityResult.none) && state.usarGeminiAPI) {
+        state = state.copyWith(usarGeminiAPI: false);
+        _mostrarSnackBarNativo(
           'Conexión perdida',
           'El escáner en la nube se ha desactivado automáticamente para usar el modelo local.',
-          snackPosition: SnackPosition.BOTTOM,
-          backgroundColor: Colors.orange.shade800,
-          colorText: Colors.white,
-          duration: const Duration(seconds: 4),
+          Colors.orange.shade800,
         );
       }
     });
-  }
 
-  @override
-  void onClose() {
-    // Es buena práctica cancelar la suscripción si el gestor se destruye
-    _suscripcionConectividad.cancel();
-    super.onClose();
-  }
+    // 2. Liberar memoria si el provider se destruye
+    ref.onDispose(() {
+      _suscripcionConectividad?.cancel();
+    });
 
-  void establecerTemaOscuro(bool valor) {
-    esTemaOscuro.value = valor;
-    Get.changeThemeMode(valor ? ThemeMode.dark : ThemeMode.light);
-    ejecutarVibracion();
+    // Estado inicial por defecto
+    return ConfiguracionState();
   }
 
   void establecerVibracionActiva(bool valor) {
-    vibracionActiva.value = valor;
-    if (vibracionActiva.value) {
+    state = state.copyWith(vibracionActiva: valor);
+    if (state.vibracionActiva) {
       HapticFeedback.vibrate();
     }
   }
 
-  // 🔥 VALIDACIÓN AL INTENTAR ACTIVAR
   Future<void> establecerUsarGeminiAPI(bool valor) async {
     ejecutarVibracion();
 
-    // Si el usuario intenta ENCENDER el interruptor, validamos el internet primero
     if (valor == true) {
       final resultados = await Connectivity().checkConnectivity();
       
       if (resultados.contains(ConnectivityResult.none)) {
-        Get.snackbar(
+        _mostrarSnackBarNativo(
           'Sin conexión a Internet',
           'Necesitas internet para habilitar la IA de Gemini. Conéctate a una red e inténtalo de nuevo.',
-          snackPosition: SnackPosition.BOTTOM,
-          backgroundColor: Colors.red.shade800,
-          colorText: Colors.white,
-          duration: const Duration(seconds: 3),
+          Colors.red.shade800,
         );
-        return; // Salimos de la función sin cambiar la variable a true
+        return; // Cortocircuito
       }
     }
     
-    // Si hay internet (o si el usuario lo está APAGANDO manualmente), cambiamos el valor
-    usarGeminiAPI.value = valor;
+    state = state.copyWith(usarGeminiAPI: valor);
   }
 
   void ejecutarVibracion() {
-    if (vibracionActiva.value) {
+    if (state.vibracionActiva) {
       HapticFeedback.vibrate();
     }
   }
 
-  // Agrega esta variable junto a las demás (esTemaOscuro, vibracionActiva, etc.)
-  var narracionVozActiva = true.obs;
-
-  // Agrega este método al final de la clase:
   void establecerNarracionVoz(bool valor) {
-    narracionVozActiva.value = valor;
+    state = state.copyWith(narracionVozActiva: valor);
     ejecutarVibracion();
   }
+
+  /// Reemplazo nativo de Get.snackbar utilizando el rootNavigatorKey
+  void _mostrarSnackBarNativo(String titulo, String mensaje, Color bgColor) {
+    final context = rootNavigatorKey.currentContext;
+    if (context != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(titulo, style: const TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text(mensaje),
+            ],
+          ),
+          backgroundColor: bgColor,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    }
+  }
 }
+
+// Declaración Riverpod 3.x para el gestor de configuración (Global, no autoDispose)
+final configuracionProvider = NotifierProvider<GestorConfiguracion, ConfiguracionState>(GestorConfiguracion.new);

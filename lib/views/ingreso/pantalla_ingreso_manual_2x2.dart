@@ -1,212 +1,222 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../rutas/rutas_app.dart';
+import '../../providers/ingreso_manual_2x2_provider.dart';
 import '../../gestores/cubo_2x2/gestor_ingreso_2x2.dart';
-import '../../gestores/cubo_2x2/gestor_reproduccion_2x2.dart';
-import '../../servicios/validadores/validador_2x2.dart';
-import '../../servicios/solvers/solver_bfs_2x2.dart';
-import '../../widgets/cubo_2x2/despliegue_cruz_2x2.dart';
 import '../../widgets/comunes/fondo_decorativo.dart';
 
-/// Controlador local para manejar la UI de la pantalla de ingreso 2x2
-class IngresoManual2x2UIController extends GetxController {
-  // Inyectamos el gestor lógico de ingreso de datos
-  final gestorIngreso = Get.put(GestorIngreso2x2());
-  
-  // Variable reactiva para bloquear el botón mientras el Solver trabaja
-  var estaCalculando = false.obs;
-
-  Future<void> ejecutarResolucion() async {
-    // 1. Validar la integridad del mapeo plano
-    ResultadoValidacion2x2 resultado = Validador2x2.validarArregloPlano(gestorIngreso.pegatinas);
-    
-    if (!resultado.esValido) {
-      _mostrarSnackBar(resultado.mensajeError ?? "Error de validación", esError: true);
-      return;
-    }
-
-    final estadoActual = resultado.estadoCubo!;
-
-    // 2. Cortocircuito: Si el cubo ya está resuelto, evitamos cálculos inútiles
-    if (estadoActual.estaResuelto) {
-      _mostrarSnackBar("✅ El cubo ya está resuelto. ¡No hay nada que calcular!", esError: false);
-      return;
-    }
-
-    estaCalculando.value = true;
-
-    try {
-      // 3. Llamada al Solver asíncrono (BFS)
-      List<String> solucion = await SolverBFS2x2.resolver(estadoActual);
-
-      // Se instancia de forma segura el gestor de reproducción inmutable para la siguiente vista
-      final gestorReproduccion = GestorReproduccion2x2(
-        estadoInicial: estadoActual,
-        algoritmoSolucion: solucion,
-      );
-
-      // 4. Navegación usando GetX, pasando el gestor al reproductor
-      Get.toNamed('/solucion-pasos-2x2', arguments: gestorReproduccion);
-    } catch (e) {
-      _mostrarSnackBar(e.toString().replaceAll('Exception: ', ''), esError: true);
-    } finally {
-      estaCalculando.value = false;
-    }
-  }
-
-  void _mostrarSnackBar(String texto, {required bool esError}) {
-    Get.snackbar(
-      esError ? 'Error' : 'Aviso',
-      texto,
-      snackPosition: SnackPosition.BOTTOM,
-      backgroundColor: esError ? Colors.red.shade800 : Colors.green.shade700,
-      colorText: Colors.white,
-      margin: const EdgeInsets.all(16),
-      duration: const Duration(seconds: 4),
-    );
-  }
-}
-
-class PantallaIngresoManual2x2 extends StatelessWidget {
+class PantallaIngresoManual2x2 extends ConsumerWidget {
   const PantallaIngresoManual2x2({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    // Instanciamos nuestro controlador local
-    final uiCtrl = Get.put(IngresoManual2x2UIController());
+  Widget build(BuildContext context, WidgetRef ref) {
+    final estadoIngreso = ref.watch(gestorIngreso2x2Provider);
+    final notifierIngreso = ref.read(gestorIngreso2x2Provider.notifier);
+    
+    final estaCalculando = ref.watch(ingresoManual2x2Provider);
+    final notifierCalculo = ref.read(ingresoManual2x2Provider.notifier);
+
+    final esOscuro = Theme.of(context).brightness == Brightness.dark;
+    final colorTexto = esOscuro ? Colors.white : Colors.black87;
 
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
         title: const Text('Ingreso Manual 2x2'),
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () {
-            // Liberamos la memoria al volver atrás
-            Get.delete<IngresoManual2x2UIController>();
-            Get.delete<GestorIngreso2x2>();
-            Get.back();
-          },
+          icon: Icon(Icons.arrow_back_ios_new_rounded, color: colorTexto),
+          onPressed: () => context.pop(),
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.cleaning_services_rounded),
+            tooltip: 'Limpiar todo',
+            onPressed: estaCalculando ? null : () => notifierIngreso.limpiarTodo(),
+          ),
+          IconButton(
+            icon: const Icon(Icons.check_box_rounded),
+            tooltip: 'Llenar resuelto',
+            onPressed: estaCalculando ? null : () => notifierIngreso.llenarResuelto(),
+          ),
+        ],
       ),
       extendBodyBehindAppBar: true,
       body: FondoDecorativo(
         child: SafeArea(
-          // GetBuilder reacciona solo cuando el usuario pinta o borra una pegatina
-          child: GetBuilder<GestorIngreso2x2>(
-            builder: (gestor) {
-              return Column(
-                children: [
-                  const Padding(
-                    padding: EdgeInsets.all(16.0),
-                    child: Text(
-                      "Sostén tu cubo con la cara Blanca hacia Arriba (U) y la Verde al Frente (F). Copia los colores aquí:",
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                  
-                  // Botones de acción rápida
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      TextButton.icon(
-                        onPressed: gestor.limpiarTodo,
-                        icon: const Icon(Icons.delete_outline),
-                        label: const Text("Limpiar"),
+          child: Column(
+            children: [
+              const SizedBox(height: 16),
+              
+              // 1. DIBUJO DE LA CRUZ AMPLIADA (Desarrollo Plano 2x2)
+              Expanded(
+                child: Center(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal, // Permite scroll a los lados si la pantalla es estrecha
+                    physics: const BouncingScrollPhysics(),
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const SizedBox(width: 104), // Ajustado al nuevo ancho de 100 + márgenes
+                              _construirCara(0, estadoIngreso.pegatinas, notifierIngreso), // U
+                              const SizedBox(width: 104),
+                              const SizedBox(width: 104),
+                            ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              _construirCara(4, estadoIngreso.pegatinas, notifierIngreso), // L
+                              _construirCara(2, estadoIngreso.pegatinas, notifierIngreso), // F
+                              _construirCara(1, estadoIngreso.pegatinas, notifierIngreso), // R
+                              _construirCara(5, estadoIngreso.pegatinas, notifierIngreso), // B
+                            ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const SizedBox(width: 104),
+                              _construirCara(3, estadoIngreso.pegatinas, notifierIngreso), // D
+                              const SizedBox(width: 104),
+                              const SizedBox(width: 104),
+                            ],
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 16),
-                      TextButton.icon(
-                        onPressed: gestor.llenarResuelto,
-                        icon: const Icon(Icons.playlist_add_check),
-                        label: const Text("Llenar Armado"),
+                    ),
+                  ),
+                ),
+              ),
+
+              // 2. PALETA DE COLORES
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24.0),
+                child: Wrap(
+                  spacing: 16,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    Colors.white, Colors.red, Colors.green,
+                    Colors.yellow, Colors.orange, Colors.blue
+                  ].map((color) {
+                    final estaSeleccionado = estadoIngreso.colorSeleccionado == color;
+                    // En un cubo 2x2, hay exactamente 4 pegatinas por color
+                    final cantidadUsada = estadoIngreso.pegatinas.where((c) => c == color).length;
+                    final estaAgotado = cantidadUsada >= 4;
+
+                    return GestureDetector(
+                      onTap: () => notifierIngreso.seleccionarColor(color),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 150),
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: color,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: estaSeleccionado ? Colors.white : Colors.transparent,
+                            width: 3,
+                          ),
+                          boxShadow: estaSeleccionado
+                              ? [BoxShadow(color: color.withOpacity(0.6), blurRadius: 8, spreadRadius: 2)]
+                              : [],
+                        ),
+                        child: estaAgotado
+                            ? Icon(
+                                Icons.check_rounded,
+                                size: 22,
+                                color: color == Colors.white || color == Colors.yellow
+                                    ? Colors.black54
+                                    : Colors.white70,
+                              )
+                            : null,
                       ),
-                    ],
-                  ),
-                  
-                  // Componente del Cubo Desplegado (Reutilizado)
-                  Expanded(
-                    child: Center(
-                      child: SingleChildScrollView(
-                        child: DespliegueCruz2x2(
-                          pegatinas: gestor.pegatinas,
-                          alTocarPegatina: gestor.pintarPegatina,
-                        ),
-                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+
+              // 3. BOTÓN DE RESOLVER
+              Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 56,
+                  child: FilledButton.icon(
+                    onPressed: (estaCalculando || !notifierIngreso.estaCompleto()) ? null : () async {
+                      try {
+                        final reproductor = await notifierCalculo.ejecutarResolucion();
+                        if (context.mounted) {
+                          context.push(RutasApp.solucionPasos2x2, extra: reproductor);
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(e.toString().replaceAll('Exception: ', '')),
+                              backgroundColor: Colors.red.shade800,
+                            ),
+                          );
+                        }
+                      }
+                    },
+                    icon: estaCalculando 
+                        ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                        : const Icon(Icons.memory_rounded),
+                    label: Text(estaCalculando ? 'Calculando...' : 'Resolver Cubo', style: const TextStyle(fontSize: 18)),
+                    style: FilledButton.styleFrom(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                     ),
                   ),
-                  
-                  // Panel Inferior (Paleta de Colores y Botón Resolver)
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Get.theme.cardColor.withOpacity(0.95),
-                      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        // Fila con los 6 colores estándar
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: [
-                            Colors.white, Colors.red, Colors.green,
-                            Colors.yellow, Colors.orange, Colors.blue
-                          ].map((color) => _construirBotonColor(color, gestor)).toList(),
-                        ),
-                        const SizedBox(height: 16),
-                        
-                        // Botón Resolver (Enlazado con Obx para la animación de carga)
-                        SizedBox(
-                          width: double.infinity,
-                          height: 50,
-                          child: Obx(() {
-                            final calculando = uiCtrl.estaCalculando.value;
-                            return FilledButton.icon(
-                              // Si está calculando o faltan piezas, se deshabilita el botón
-                              onPressed: (calculando || !gestor.estaCompleto()) ? null : uiCtrl.ejecutarResolucion,
-                              icon: calculando 
-                                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                                  : const Icon(Icons.auto_awesome),
-                              label: Text(calculando ? 'CALCULANDO...' : 'RESOLVER'),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: Colors.green.shade600,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                              ),
-                            );
-                          }),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            },
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget _construirBotonColor(Color color, GestorIngreso2x2 gestor) {
-    bool seleccionado = gestor.colorSeleccionado == color;
-    
-    return GestureDetector(
-      onTap: () => gestor.seleccionarColor(color),
-      child: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: color,
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: seleccionado ? Get.theme.colorScheme.primary : Colors.black26,
-            width: seleccionado ? 3 : 1,
-          ),
-          boxShadow: seleccionado ? [
-            BoxShadow(color: color.withOpacity(0.5), blurRadius: 8, spreadRadius: 1)
-          ] : [],
+  // Método auxiliar para dibujar un bloque ampliado de 2x2
+  Widget _construirCara(int indiceCara, List<Color?> pegatinas, GestorIngreso2x2 notifier) {
+    final offset = indiceCara * 4;
+    return Container(
+      width: 100, // Incrementado de 60 a 100
+      height: 100, // Incrementado de 60 a 100
+      margin: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: Colors.black87,
+        border: Border.all(color: Colors.black, width: 2.5),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: GridView.builder(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: EdgeInsets.zero,
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2, 
+          crossAxisSpacing: 3, // Ligera mayor separación visual
+          mainAxisSpacing: 3,
         ),
+        itemCount: 4,
+        itemBuilder: (context, i) {
+          final indexAbsoluto = offset + i;
+          return GestureDetector(
+            onTap: () => notifier.pintarPegatina(indexAbsoluto),
+            child: Container(
+              decoration: BoxDecoration(
+                color: pegatinas[indexAbsoluto] ?? Colors.grey.shade800,
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+          );
+        },
       ),
     );
   }

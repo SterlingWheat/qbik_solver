@@ -1,13 +1,12 @@
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
-
-class GestorVoz extends GetxService {
+/// Servicio puro para el Text To Speech (No requiere Notifier al no tener estado de UI)
+class GestorVoz {
   late FlutterTts _tts;
 
-  @override
-  void onInit() {
-    super.onInit();
+  // Constructor que inicializa el TTS al instanciarse la clase
+  GestorVoz() {
     _inicializarTTS();
   }
 
@@ -64,3 +63,8 @@ class GestorVoz extends GetxService {
     }
   }
 }
+
+// Proveedor de solo lectura, ya que el servicio solo expone métodos asíncronos.
+final vozProvider = Provider<GestorVoz>((ref) {
+  return GestorVoz();
+});

@@ -1,20 +1,24 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
-import '../../gestores/globales/gestor_configuracion.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../rutas/rutas_app.dart';
 import '../../widgets/comunes/fondo_decorativo.dart';
 import '../../widgets/comunes/tarjeta_metodo_ingreso.dart';
 
 class PantallaSeleccionIngreso extends StatelessWidget {
+  /// El tipo de cubo seleccionado recibido desde el menú principal (Ej: "Cubo 3x3" o "Cubo 2x2")
   final String tipoCubo;
 
-  const PantallaSeleccionIngreso({super.key, required this.tipoCubo});
+  const PantallaSeleccionIngreso({
+    super.key,
+    required this.tipoCubo,
+  });
 
   @override
   Widget build(BuildContext context) {
-    // Obtenemos colores basados en el tema directamente de GetX
-    final esOscuro = Get.isDarkMode;
+    final esOscuro = Theme.of(context).brightness == Brightness.dark;
     final colorTexto = esOscuro ? Colors.white : Colors.black87;
-    final colorPrimario = Get.theme.colorScheme.primary;
+    final esCubo3x3 = tipoCubo == 'Cubo 3x3';
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -22,93 +26,88 @@ class PantallaSeleccionIngreso extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // --- CABECERA ---
+            // Barra superior personalizada
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
               child: Row(
                 children: [
                   IconButton(
                     icon: Icon(Icons.arrow_back_ios_new_rounded, color: colorTexto),
-                    onPressed: () {
-                      Get.find<GestorConfiguracion>().ejecutarVibracion();
-                      Get.back();
-                    },
+                    onPressed: () => context.pop(),
                   ),
                   const SizedBox(width: 12),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Método de Ingreso',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                          color: colorTexto,
-                        ),
-                      ),
-                      Text(
-                        tipoCubo,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: colorPrimario,
-                        ),
-                      ),
-                    ],
+                  Text(
+                    tipoCubo,
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: colorTexto,
+                    ),
                   ),
                 ],
               ),
             ),
 
-            // --- CONTENIDO (OPCIONES DE INGRESO) ---
+            // Contenido central
             Expanded(
-              child: ListView(
+              child: Padding(
                 padding: const EdgeInsets.all(24.0),
-                physics: const BouncingScrollPhysics(),
-                children: [
-                  Text(
-                    '¿Cómo quieres ingresar el estado de tu cubo?',
-                    style: TextStyle(
-                      fontSize: 16,
-                      color: colorTexto.withOpacity(0.7),
-                      height: 1.4,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Elige el método de entrada',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: colorTexto,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 32),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Puedes escanear las caras con tu cámara usando nuestra IA o pintarlas manualmente.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: colorTexto.withOpacity(0.6),
+                      ),
+                    ),
+                    const SizedBox(height: 40),
 
-                  // OPCIÓN 1: ESCÁNER INTELIGENTE
-                  TarjetaMetodoIngreso(
-                    indice: 0,
-                    titulo: 'Cámara Inteligente',
-                    subtitulo: 'Escanea tu cubo usando la cámara de tu dispositivo y nuestra IA.',
-                    icono: Icons.document_scanner_rounded,
-                    alPresionar: () {
-                      if (tipoCubo == 'Cubo 2x2') {
-                        Get.toNamed('/escaner-2x2');
-                      } else if (tipoCubo == 'Cubo 3x3') {
-                        // Ahora navega a la nueva pantalla del escáner 3x3
-                        Get.toNamed('/escaner-3x3');
-                      }
-                    },
-                  ),
-                  
-                  const SizedBox(height: 24),
+                    // Opción 1: Escáner Inteligente
+                    TarjetaMetodoIngreso(
+                      titulo: 'Escáner Inteligente',
+                      descripcion: 'Toma fotos de las 6 caras del cubo. Nuestra IA reconocerá los colores al instante.',
+                      icono: Icons.camera_enhance_rounded,
+                      colorIcono: Theme.of(context).colorScheme.primary,
+                      alPresionar: () {
+                        if (esCubo3x3) {
+                          context.push(RutasApp.escaner3x3);
+                        } else {
+                          context.push(RutasApp.escaner2x2);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 20),
 
-                  // OPCIÓN 2: INGRESO MANUAL
-                  TarjetaMetodoIngreso(
-                    indice: 1,
-                    titulo: 'Ingreso Manual',
-                    subtitulo: 'Pinta los colores de tu cubo manualmente en un mapa 2D interactivo.',
-                    icono: Icons.touch_app_rounded,
-                    alPresionar: () {
-                      if (tipoCubo == 'Cubo 2x2') {
-                        Get.toNamed('/ingreso-manual-2x2');
-                      } else if (tipoCubo == 'Cubo 3x3') {
-                        Get.toNamed('/ingreso-manual-3x3');
-                      }
-                    },
-                  ),
-                ],
+                    // Opción 2: Ingreso Manual
+                    TarjetaMetodoIngreso(
+                      titulo: 'Ingreso Manual',
+                      descripcion: 'Selecciona los colores de la paleta virtual y pinta el desarrollo plano del cubo.',
+                      icono: Icons.palette_rounded,
+                      colorIcono: Colors.teal,
+                      alPresionar: () {
+                        if (esCubo3x3) {
+                          context.push(RutasApp.ingresoManual3x3);
+                        } else {
+                          context.push(RutasApp.ingresoManual2x2);
+                        }
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

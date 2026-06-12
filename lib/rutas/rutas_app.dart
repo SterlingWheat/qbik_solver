@@ -1,18 +1,26 @@
-abstract class RutasApp {
-  static const bienvenida = '/bienvenida';
-  static const menuPrincipal = '/menu';
-  static const seleccionIngreso = '/seleccion-ingreso';
-  static const configuracion = '/configuracion';
-  static const cronometro = '/cronometro';
-  static const estadisticas = '/estadisticas';
-  static const ingresoManual2x2 = '/ingreso-manual-2x2';
-  static const ingresoManual3x3 = '/ingreso-manual-3x3';
-  static const escaner2x2 = '/escaner-2x2';
-  static const camara2x2 = '/camara-2x2';
+/// Diccionario estático de rutas para GoRouter.
+class RutasApp {
+  // Rutas Principales
+  static const String bienvenida = '/bienvenida';
+  static const String menuPrincipal = '/menu-principal';
+  static const String configuracion = '/configuracion';
   
-  static const escaner3x3 = '/escaner-3x3';
-  static const camara3x3 = '/camara-3x3';
+  // Herramientas
+  static const String cronometro = '/cronometro';
+  static const String estadisticas = '/estadisticas';
   
-  static const solucionPasos2x2 = '/solucion-pasos-2x2';
-  static const solucionPasos3x3 = '/solucion-pasos-3x3';
+  // Ingreso y Escáner 2x2
+  static const String seleccionIngreso = '/seleccion-ingreso';
+  static const String ingresoManual2x2 = '/ingreso-manual-2x2';
+  static const String escaner2x2 = '/escaner-2x2';
+  static const String camara2x2 = '/camara-2x2';
+  
+  // Ingreso y Escáner 3x3
+  static const String ingresoManual3x3 = '/ingreso-manual-3x3';
+  static const String escaner3x3 = '/escaner-3x3';
+  static const String camara3x3 = '/camara-3x3';
+  
+  // Resultados y Soluciones
+  static const String solucionPasos2x2 = '/solucion-pasos-2x2';
+  static const String solucionPasos3x3 = '/solucion-pasos-3x3';
 }

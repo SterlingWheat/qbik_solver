@@ -1,133 +1,113 @@
-import 'package:flutter/material.dart';
-import 'package:get/get.dart';
 import 'dart:math';
+import 'package:flutter/material.dart';
 
 class GraficoTiempos extends StatelessWidget {
   final List<int> tiempos;
 
-  const GraficoTiempos({super.key, required this.tiempos});
+  const GraficoTiempos({
+    super.key,
+    required this.tiempos,
+  });
 
   @override
   Widget build(BuildContext context) {
-    if (tiempos.isEmpty) return const SizedBox.shrink();
+    final esOscuro = Theme.of(context).brightness == Brightness.dark;
+    final colorPrimario = Theme.of(context).colorScheme.primary;
 
-    // Usamos GetX para detectar el tema actual
-    final esOscuro = Get.isDarkMode;
-    final colorTexto = esOscuro ? Colors.white : Colors.black87;
+    if (tiempos.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.show_chart_rounded,
+              size: 48,
+              color: esOscuro ? Colors.white24 : Colors.black26,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Aún no hay tiempos registrados.\n¡Resuelve un cubo para empezar!',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: esOscuro ? Colors.white54 : Colors.black54,
+                fontSize: 14,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (tiempos.length == 1) {
+      return Center(
+        child: Text(
+          '¡Sigue así! Necesitas al menos 2 tiempos\npara ver tu evolución en el gráfico.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: esOscuro ? Colors.white54 : Colors.black54,
+          ),
+        ),
+      );
+    }
 
     return Container(
-      width: double.infinity,
-      height: 220, // Altura optimizada para dar espacio al eje X
-      decoration: BoxDecoration(
-        color: esOscuro ? Colors.white.withOpacity(0.03) : Colors.black.withOpacity(0.02),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: esOscuro ? Colors.white.withOpacity(0.1) : Colors.black.withOpacity(0.05),
-        ),
-      ),
-      padding: const EdgeInsets.only(top: 20, bottom: 10, right: 16, left: 10),
+      padding: const EdgeInsets.only(top: 24, bottom: 8, left: 8, right: 8),
       child: CustomPaint(
-        painter: _PintorGraficoConEjes(
+        size: Size.infinite,
+        painter: _LineChartPainter(
           tiempos: tiempos,
-          colorLinea: Get.theme.colorScheme.primary, // Usamos Get.theme
-          colorTexto: colorTexto,
-          esOscuro: esOscuro, 
+          colorLinea: colorPrimario,
+          colorFondo: esOscuro ? Colors.white12 : Colors.black12,
         ),
       ),
     );
   }
 }
 
-class _PintorGraficoConEjes extends CustomPainter {
+/// Painter nativo para dibujar la línea de evolución de los tiempos
+class _LineChartPainter extends CustomPainter {
   final List<int> tiempos;
   final Color colorLinea;
-  final Color colorTexto;
-  final bool esOscuro; 
+  final Color colorFondo;
 
-  _PintorGraficoConEjes({
+  _LineChartPainter({
     required this.tiempos,
     required this.colorLinea,
-    required this.colorTexto,
-    required this.esOscuro,
+    required this.colorFondo,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (tiempos.isEmpty) return;
+    if (tiempos.length < 2) return;
 
-    // --- CONFIGURACIÓN DE MÁRGENES ---
-    final double paddingIzquierda = 45.0; 
-    final double paddingAbajo = 25.0;     
-    final double anchoEfectivo = size.width - paddingIzquierda;
-    final double altoEfectivo = size.height - paddingAbajo;
-
-    final int maxTiempo = tiempos.reduce(max);
-    final int minTiempo = tiempos.reduce(min);
+    final maxTiempo = tiempos.reduce(max);
+    final minTiempo = tiempos.reduce(min);
     
-    // Previene divisiones por cero si todos los tiempos del grid son idénticos
-    final int rango = (maxTiempo - minTiempo == 0) ? 1000 : maxTiempo - minTiempo; 
+    // Evitar división por cero si todos los tiempos son exactamente iguales
+    final rango = (maxTiempo - minTiempo) == 0 ? 1000 : (maxTiempo - minTiempo);
 
-    // Pinceles (Paints) y Estilos
-    final paintGrid = Paint()
-      ..color = colorTexto.withOpacity(0.1)
-      ..strokeWidth = 1
-      ..style = PaintingStyle.stroke;
+    final paintLinea = Paint()
+      ..color = colorLinea
+      ..strokeWidth = 3.0
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
 
-    final paintEstiloTexto = TextStyle(
-      color: colorTexto.withOpacity(0.6), 
-      fontSize: 10, 
-      fontWeight: FontWeight.w500,
-      fontFamily: 'monospace',
-    );
+    final paintPunto = Paint()
+      ..color = colorLinea
+      ..style = PaintingStyle.fill;
 
-    // --- DIBUJAR EJE Y (Grid horizontal y etiquetas de tiempo) ---
-    final int divisionesY = 4;
-    for (int i = 0; i <= divisionesY; i++) {
-      final double factorY = i / divisionesY;
-      final double y = altoEfectivo - (factorY * altoEfectivo);
-      final int valorTiempo = minTiempo + (factorY * rango).round();
-
-      canvas.drawLine(
-        Offset(paddingIzquierda, y), 
-        Offset(size.width, y), 
-        paintGrid,
-      );
-
-      final String textoY = "${(valorTiempo / 1000).toStringAsFixed(1)}s";
-      final spanY = TextSpan(style: paintEstiloTexto, text: textoY);
-      final tpY = TextPainter(text: spanY, textDirection: TextDirection.ltr);
-      tpY.layout();
-      
-      tpY.paint(canvas, Offset(paddingIzquierda - tpY.width - 8, y - (tpY.height / 2)));
-    }
-
-    // --- MANEJO ESPECIAL: SI SOLO EXISTE 1 SOLVE ---
-    if (tiempos.length == 1) {
-      final double x = paddingIzquierda + (anchoEfectivo / 2);
-      final double y = altoEfectivo / 2;
-      
-      canvas.drawCircle(Offset(x, y), 5, Paint()..color = colorLinea);
-      
-      final spanX = TextSpan(style: paintEstiloTexto, text: '1');
-      final tpX = TextPainter(text: spanX, textDirection: TextDirection.ltr);
-      tpX.layout();
-      tpX.paint(canvas, Offset(x - (tpX.width / 2), size.height - paddingAbajo + 8));
-      return;
-    }
-
-    // --- CONSTRUCCIÓN DE LA CURVA, DEGRADADO Y EJE X ---
     final path = Path();
-    final puntos = <Offset>[];
+    final double stepX = size.width / (tiempos.length - 1);
 
-    final int saltosX = (tiempos.length / 8).ceil(); 
+    List<Offset> puntos = [];
 
     for (int i = 0; i < tiempos.length; i++) {
-      final double factorX = i / (tiempos.length - 1);
-      final double factorY = (tiempos[i] - minTiempo) / rango;
-
-      final double x = paddingIzquierda + (factorX * anchoEfectivo);
-      final double y = altoEfectivo - (factorY * altoEfectivo); 
-
+      final double x = i * stepX;
+      // Invertimos la Y porque en pantallas la Y crece hacia abajo. 
+      // Queremos que los tiempos menores (mejores) estén más abajo en la gráfica.
+      final double y = size.height - (((tiempos[i] - minTiempo) / rango) * size.height);
+      
       puntos.add(Offset(x, y));
 
       if (i == 0) {
@@ -135,61 +115,39 @@ class _PintorGraficoConEjes extends CustomPainter {
       } else {
         path.lineTo(x, y);
       }
-
-      // --- DIBUJAR EJE X (Número de Solves) ---
-      if (i == 0 || i == tiempos.length - 1 || i % saltosX == 0) {
-        final spanX = TextSpan(style: paintEstiloTexto, text: '${i + 1}');
-        final tpX = TextPainter(text: spanX, textDirection: TextDirection.ltr);
-        tpX.layout();
-        
-        tpX.paint(canvas, Offset(x - (tpX.width / 2), size.height - paddingAbajo + 8));
-        
-        canvas.drawLine(
-          Offset(x, altoEfectivo), 
-          Offset(x, altoEfectivo + 4), 
-          paintGrid,
-        );
-      }
     }
 
-    // --- DIBUJAR DEGRADADO DE RELLENO (Bajo la curva) ---
-    final paintFondo = Paint()
+    // Dibujar la línea de tendencia
+    canvas.drawPath(path, paintLinea);
+
+    // Dibujar los puntos (nodos) en cada tiempo
+    for (var punto in puntos) {
+      canvas.drawCircle(punto, 4.0, paintPunto);
+    }
+
+    // Dibujar una suave gradiente debajo de la línea
+    final pathGradiente = Path.from(path);
+    pathGradiente.lineTo(size.width, size.height);
+    pathGradiente.lineTo(0, size.height);
+    pathGradiente.close();
+
+    final paintGradiente = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: [colorLinea.withOpacity(0.4), colorLinea.withOpacity(0.0)],
-      ).createShader(Rect.fromLTWH(paddingIzquierda, 0, anchoEfectivo, altoEfectivo))
-      ..style = PaintingStyle.fill;
+        colors: [
+          colorLinea.withOpacity(0.3),
+          colorLinea.withOpacity(0.0),
+        ],
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
 
-    final pathFondo = Path.from(path)
-      ..lineTo(puntos.last.dx, altoEfectivo)
-      ..lineTo(puntos.first.dx, altoEfectivo)
-      ..close();
-
-    canvas.drawPath(pathFondo, paintFondo);
-
-    // --- DIBUJAR LÍNEA PRINCIPAL DEL GRÁFICO ---
-    final paintLinea = Paint()
-      ..color = colorLinea
-      ..strokeWidth = 3
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    canvas.drawPath(path, paintLinea);
-
-    // --- DIBUJAR PUNTOS DE INTERSECCIÓN (Dots) ---
-    final paintPuntoInterior = Paint()..color = colorLinea..style = PaintingStyle.fill;
-    final paintPuntoBorde = Paint()
-      ..color = (esOscuro ? const Color(0xFF1E293B) : Colors.white) 
-      ..style = PaintingStyle.fill;
-
-    for (var punto in puntos) {
-      canvas.drawCircle(punto, 4.5, paintPuntoBorde);
-      canvas.drawCircle(punto, 2.5, paintPuntoInterior);
-    }
+    canvas.drawPath(pathGradiente, paintGradiente);
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _LineChartPainter oldDelegate) {
+    return oldDelegate.tiempos != tiempos ||
+           oldDelegate.colorLinea != colorLinea ||
+           oldDelegate.colorFondo != colorFondo;
+  }
 }

@@ -1,24 +1,23 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
 
 class TarjetaKPI extends StatelessWidget {
   final String titulo;
   final String valor;
   final IconData icono;
-  final Color colorIcono;
+  final Color colorAcento;
 
   const TarjetaKPI({
     super.key,
     required this.titulo,
     required this.valor,
     required this.icono,
-    required this.colorIcono,
+    required this.colorAcento,
   });
 
   @override
   Widget build(BuildContext context) {
-    // Usamos GetX para conocer el tema sin usar el context
-    final esOscuro = Get.isDarkMode;
+    // Detectamos el tema de forma nativa sin GetX
+    final esOscuro = Theme.of(context).brightness == Brightness.dark;
     
     return Container(
       decoration: BoxDecoration(
@@ -35,23 +34,28 @@ class TarjetaKPI extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icono, size: 20, color: colorIcono),
+              Icon(icono, size: 20, color: colorAcento),
               const SizedBox(width: 8),
-              Text(
-                titulo,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: esOscuro ? Colors.white60 : Colors.black54,
+              Expanded(
+                child: Text(
+                  titulo,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: esOscuro ? Colors.white60 : Colors.black54,
+                  ),
                 ),
               ),
             ],
           ),
-          const Spacer(),
+          const SizedBox(height: 12),
           Text(
             valor,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 22,
+              fontSize: 20,
               fontWeight: FontWeight.bold,
               fontFamily: 'monospace',
               color: esOscuro ? Colors.white : Colors.black87,

@@ -1,147 +1,111 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// Widget interactivo que muestra el cubo 2x2 desdoblado en 2D (Cruz).
-/// Mapeo oficial:
-/// Arriba(U): 0-3, Derecha(R): 4-7, Frente(F): 8-11,
-/// Abajo(D): 12-15, Izquierda(L): 16-19, Atrás(B): 20-23
-class DespliegueCruz2x2 extends StatelessWidget {
-  final List<Color?> pegatinas;
-  final Function(int indice) alTocarPegatina;
+import '../../gestores/cubo_2x2/gestor_escaner_2x2.dart';
 
-  const DespliegueCruz2x2({
-    super.key,
-    required this.pegatinas,
-    required this.alTocarPegatina,
-  });
+class DespliegueCruz2x2 extends ConsumerWidget {
+  const DespliegueCruz2x2({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    // Usamos Get.width en lugar de MediaQuery para obtener el ancho de la pantalla de forma directa
-    final anchoPantalla = Get.width;
-    final tamanoCara = (anchoPantalla * 0.85) / 4; 
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Escuchamos el estado inmutable del escáner 2x2
+    final caras = ref.watch(gestorEscaner2x2Provider);
+    final esOscuro = Theme.of(context).brightness == Brightness.dark;
 
+    // Función interna para dibujar cada bloque de 2x2
+    Widget construirCara(int indice) {
+      final coloresCara = caras[indice];
+
+      // Si la cara aún no ha sido escaneada (null)
+      if (coloresCara == null) {
+        return Container(
+          width: 48,
+          height: 48,
+          margin: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            color: esOscuro ? Colors.grey.shade900 : Colors.grey.shade300,
+            border: Border.all(
+              color: esOscuro ? Colors.white24 : Colors.black26,
+              style: BorderStyle.solid,
+            ),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Center(
+            child: Icon(
+              Icons.camera_alt_outlined, 
+              color: esOscuro ? Colors.white38 : Colors.black38, 
+              size: 20,
+            ),
+          ),
+        );
+      }
+
+      // Si la cara ya fue escaneada, dibujamos sus 4 pegatinas
+      return Container(
+        width: 48,
+        height: 48,
+        margin: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          color: Colors.black87,
+          border: Border.all(color: Colors.black87, width: 2),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: GridView.builder(
+            physics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.zero,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: 2,
+              mainAxisSpacing: 2,
+            ),
+            itemCount: 4,
+            itemBuilder: (context, i) {
+              return Container(
+                decoration: BoxDecoration(
+                  color: coloresCara[i],
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    }
+
+    // Dibujamos el desarrollo plano estándar (Cruz)
     return Column(
       mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        // Fila 1: [Vacío] - [Arriba U] - [Vacío] - [Vacío]
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            SizedBox(width: tamanoCara),
-            _construirCara(0, "U", tamanoCara),
-            SizedBox(width: tamanoCara),
-            SizedBox(width: tamanoCara),
+            const SizedBox(width: 52), // Espacio vacío
+            construirCara(0),          // U (Arriba)
+            const SizedBox(width: 52), // Espacio vacío
+            const SizedBox(width: 52), // Espacio vacío
           ],
         ),
-        
-        // Fila 2: [Izquierda L] - [Frente F] - [Derecha R] - [Atrás B]
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            _construirCara(16, "L", tamanoCara),
-            _construirCara(8, "F", tamanoCara),
-            _construirCara(4, "R", tamanoCara),
-            _construirCara(20, "B", tamanoCara),
+            construirCara(4), // L (Izquierda)
+            construirCara(2), // F (Frente)
+            construirCara(1), // R (Derecha)
+            construirCara(5), // B (Atrás)
           ],
         ),
-
-        // Fila 3: [Vacío] - [Abajo D] - [Vacío] - [Vacío]
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            SizedBox(width: tamanoCara),
-            _construirCara(12, "D", tamanoCara),
-            SizedBox(width: tamanoCara),
-            SizedBox(width: tamanoCara),
+            const SizedBox(width: 52), // Espacio vacío
+            construirCara(3),          // D (Abajo)
+            const SizedBox(width: 52), // Espacio vacío
+            const SizedBox(width: 52), // Espacio vacío
           ],
         ),
       ],
-    );
-  }
-
-  /// Construye una cara individual de 2x2 pegatinas
-  Widget _construirCara(int indiceBase, String etiqueta, double tamano) {
-    return SizedBox(
-      width: tamano,
-      height: tamano,
-      child: Stack(
-        children: [
-          // Cuadrícula 2x2
-          Column(
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    _construirPegatina(indiceBase + 0),
-                    _construirPegatina(indiceBase + 1),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Row(
-                  children: [
-                    _construirPegatina(indiceBase + 2),
-                    _construirPegatina(indiceBase + 3),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          // Etiqueta semitransparente en el centro de la cara para guiar al usuario
-          Center(
-            child: IgnorePointer( // Para no bloquear los toques
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.3),
-                  shape: BoxShape.circle,
-                ),
-                child: Text(
-                  etiqueta,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Construye un solo cuadrito (sticker) clickeable
-  Widget _construirPegatina(int indice) {
-    Color? colorActual = pegatinas[indice];
-
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => alTocarPegatina(indice),
-        child: Container(
-          margin: const EdgeInsets.all(1.5),
-          decoration: BoxDecoration(
-            color: colorActual ?? Colors.grey.shade800, // Gris si está vacío
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(
-              color: colorActual != null ? Colors.black38 : Colors.black12,
-              width: 1,
-            ),
-            boxShadow: colorActual != null
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.2),
-                      blurRadius: 2,
-                      offset: const Offset(1, 1),
-                    )
-                  ]
-                : [],
-          ),
-        ),
-      ),
     );
   }
 }

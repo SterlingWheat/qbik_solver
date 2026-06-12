@@ -1,179 +1,162 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../providers/estadisticas_ui_provider.dart';
 import '../../gestores/globales/gestor_estadisticas.dart';
-import '../../gestores/globales/gestor_configuracion.dart';
 import '../../widgets/comunes/fondo_decorativo.dart';
-import '../../widgets/dialogos/dialogo_disciplina.dart';
 import '../../widgets/estadisticas/tarjeta_kpi.dart';
 import '../../widgets/estadisticas/grafico_tiempos.dart';
 
-/// Controlador local para la selección del filtro de disciplina
-class EstadisticasUIController extends GetxController {
-  var disciplinaActual = "Cubo 3x3".obs;
-
-  @override
-  void onReady() {
-    super.onReady();
-    _preguntarDisciplina();
-  }
-
-  Future<void> _preguntarDisciplina() async {
-    final resultado = await Get.dialog<String>(
-      const DialogoDisciplina(),
-      barrierDismissible: false,
-    );
-
-    if (resultado != null) {
-      disciplinaActual.value = resultado;
-    } else if (Get.previousRoute.isNotEmpty) {
-      Get.back();
-    }
-  }
-
-  void abrirSelectorManual() async {
-    final resultado = await Get.dialog<String>(const DialogoDisciplina());
-    if (resultado != null) {
-      disciplinaActual.value = resultado;
-    }
-  }
-}
-
-class PantallaEstadisticas extends StatelessWidget {
+class PantallaEstadisticas extends ConsumerWidget {
   const PantallaEstadisticas({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    // Inicializamos el UI local y buscamos el Gestor Global
-    final uiCtrl = Get.put(EstadisticasUIController());
-    final gestorEstadisticas = Get.find<GestorEstadisticas>();
-    final colorTexto = Get.isDarkMode ? Colors.white : Colors.black87;
+  Widget build(BuildContext context, WidgetRef ref) {
+    // 1. Escuchamos qué disciplina se está visualizando (Ej: "Cubo 3x3")
+    final disciplinaFiltro = ref.watch(estadisticasUiProvider);
+    final uiNotifier = ref.read(estadisticasUiProvider.notifier);
+
+    // 2. Escuchamos la base de datos de tiempos en caso de que se agregue uno nuevo
+    ref.watch(estadisticasProvider); 
+    final gestorEstadisticas = ref.read(estadisticasProvider.notifier);
+
+    final esOscuro = Theme.of(context).brightness == Brightness.dark;
+    final colorTexto = esOscuro ? Colors.white : Colors.black87;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
+      appBar: AppBar(
+        title: const Text('Tus Estadísticas'),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back_ios_new_rounded, color: colorTexto),
+          onPressed: () => context.pop(),
+        ),
+      ),
+      extendBodyBehindAppBar: true,
       body: FondoDecorativo(
-        child: Column(
-          children: [
-            // --- CABECERA ---
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IconButton(
-                    icon: Icon(Icons.arrow_back_ios_new_rounded, color: colorTexto),
-                    onPressed: () {
-                      Get.find<GestorConfiguracion>().ejecutarVibracion();
-                      Get.back();
-                    },
+        child: SafeArea(
+          child: Column(
+            children: [
+              // Selector de Disciplina
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8.0),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: esOscuro ? Colors.white.withOpacity(0.1) : Colors.black.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(16),
                   ),
-                  GestureDetector(
-                    onTap: uiCtrl.abrirSelectorManual,
-                    child: Row(
-                      children: [
-                        Obx(() => Text(
-                          uiCtrl.disciplinaActual.value,
-                          style: TextStyle(
-                            fontSize: 18, 
-                            fontWeight: FontWeight.bold, 
-                            color: Get.theme.colorScheme.primary
-                          ),
-                        )),
-                        Icon(Icons.arrow_drop_down, color: Get.theme.colorScheme.primary),
-                      ],
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: disciplinaFiltro,
+                      isExpanded: true,
+                      dropdownColor: esOscuro ? Colors.grey.shade900 : Colors.white,
+                      items: ['Cubo 3x3', 'Cubo 2x2', 'Pyraminx'].map((String valor) {
+                        return DropdownMenuItem<String>(
+                          value: valor,
+                          child: Text(valor, style: const TextStyle(fontWeight: FontWeight.bold)),
+                        );
+                      }).toList(),
+                      onChanged: (nuevoValor) {
+                        if (nuevoValor != null) {
+                          uiNotifier.establecerDisciplina(nuevoValor);
+                        }
+                      },
                     ),
                   ),
-                  const SizedBox(width: 48), 
-                ],
+                ),
               ),
-            ),
 
-            // --- CONTENIDO DINÁMICO ---
-            Expanded(
-              // Obx reaccionará automáticamente a cambios de disciplina O a nuevos tiempos
-              child: Obx(() {
-                final disciplina = uiCtrl.disciplinaActual.value;
-                final tiempos = gestorEstadisticas.obtenerTiempos(disciplina);
-                
-                // ESTADO VACÍO (Si no hay tiempos)
-                if (tiempos.isEmpty) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(32.0),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.timer_off_outlined, size: 80, color: Get.theme.colorScheme.primary.withOpacity(0.5)),
-                          const SizedBox(height: 24),
-                          Text(
-                            "Aún no hay registros",
-                            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: colorTexto),
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            "Ve al cronómetro y resuelve tu primer $disciplina para ver tus estadísticas.",
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 16, color: colorTexto.withOpacity(0.6)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }
-
-                // ESTADO CON DATOS
-                return ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 16.0),
-                  physics: const BouncingScrollPhysics(),
+              // Panel de Tarjetas KPI
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 16.0),
+                child: Column(
                   children: [
-                    // Grid de KPIs
-                    GridView.count(
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 16,
-                      mainAxisSpacing: 16,
-                      childAspectRatio: 1.5,
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
+                    Row(
                       children: [
-                        TarjetaKPI(
-                          titulo: 'MEJOR',
-                          valor: gestorEstadisticas.obtenerMejorTiempo(disciplina),
-                          icono: Icons.emoji_events_rounded,
-                          colorIcono: Colors.amber,
+                        Expanded(
+                          child: TarjetaKPI(
+                            titulo: 'Mejor Tiempo',
+                            valor: gestorEstadisticas.obtenerMejorTiempo(disciplinaFiltro),
+                            icono: Icons.emoji_events_rounded,
+                            colorAcento: Colors.amber.shade600,
+                          ),
                         ),
-                        TarjetaKPI(
-                          titulo: 'MEDIA',
-                          valor: gestorEstadisticas.obtenerMedia(disciplina),
-                          icono: Icons.functions_rounded,
-                          colorIcono: Colors.blueAccent,
-                        ),
-                        TarjetaKPI(
-                          titulo: 'ÚLTIMO',
-                          valor: gestorEstadisticas.obtenerUltimoTiempo(disciplina),
-                          icono: Icons.history_rounded,
-                          colorIcono: Colors.greenAccent,
-                        ),
-                        TarjetaKPI(
-                          titulo: 'PEOR',
-                          valor: gestorEstadisticas.obtenerPeorTiempo(disciplina),
-                          icono: Icons.trending_down_rounded,
-                          colorIcono: Colors.redAccent,
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: TarjetaKPI(
+                            titulo: 'Media Actual',
+                            valor: gestorEstadisticas.obtenerMedia(disciplinaFiltro),
+                            icono: Icons.analytics_rounded,
+                            colorAcento: Colors.blue.shade400,
+                          ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 32),
-                    
-                    // Sección del Gráfico
-                    Text(
-                      'Evolución de Tiempos',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: colorTexto),
                     ),
                     const SizedBox(height: 16),
-                    GraficoTiempos(tiempos: tiempos),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TarjetaKPI(
+                            titulo: 'Último Tiempo',
+                            valor: gestorEstadisticas.obtenerUltimoTiempo(disciplinaFiltro),
+                            icono: Icons.timer_rounded,
+                            colorAcento: Colors.purple.shade400,
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: TarjetaKPI(
+                            titulo: 'Peor Tiempo',
+                            valor: gestorEstadisticas.obtenerPeorTiempo(disciplinaFiltro),
+                            icono: Icons.trending_up_rounded,
+                            colorAcento: Colors.red.shade400,
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
-                );
-              }),
-            ),
-          ],
+                ),
+              ),
+
+              // Gráfico de Rendimiento
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: esOscuro ? Colors.black26 : Colors.white70,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: esOscuro ? Colors.white12 : Colors.black12),
+                    ),
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Evolución Histórica',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: colorTexto.withOpacity(0.8),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Expanded(
+                          child: GraficoTiempos(
+                            tiempos: gestorEstadisticas.obtenerTiempos(disciplinaFiltro),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

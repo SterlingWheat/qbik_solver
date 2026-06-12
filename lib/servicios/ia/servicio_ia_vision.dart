@@ -3,18 +3,19 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 import 'package:image/image.dart' as img;
-import 'package:get/get.dart';
-import '../../gestores/globales/gestor_memoria_colores.dart'; 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-class ServicioIAVision extends GetxService {
+import '../../gestores/globales/gestor_memoria_colores.dart';
+
+/// Servicio de IA Local que clasifica colores usando YOLO y CNN.
+class ServicioIAVision {
+  final Ref ref;
   Interpreter? _yoloInterpreter;
   Interpreter? _cnnInterpreter;
 
   static const int _yoloSize = 640;
   static const int _cnnSize  = 64;
 
-  // 🔥 SOLUCIÓN FASE 5: Rebalanceo de Autoridad (Centralizado y Configurable).
-  // La memoria obtiene el 50% del peso para poder anular combinaciones incorrectas de CNN y HSV.
   static const double _pesoTFLite = 0.30;
   static const double _pesoHSV    = 0.20;
   static const double _pesoMemory = 0.50;
@@ -39,17 +40,15 @@ class ServicioIAVision extends GetxService {
 
   final List<HSVColor> _hsvCache = [];
 
-  @override
-  void onInit() {
-    super.onInit();
+  // Constructor que reemplaza al onInit()
+  ServicioIAVision(this.ref) {
     _inicializarModelos();
   }
 
-  @override
-  void onClose() {
+  // Método que reemplaza al onClose()
+  void dispose() {
     _yoloInterpreter?.close();
     _cnnInterpreter?.close();
-    super.onClose();
   }
 
   Future<void> _inicializarModelos() async {
@@ -79,7 +78,9 @@ class ServicioIAVision extends GetxService {
       if (boxes.length != maxPegatinas) return null;
 
       boxes = tipoCubo == 3 ? _ordenarCajas3x3(boxes) : _ordenarCajas2x2(boxes);
-      final gestorMemoria = Get.find<GestorMemoriaColores>();
+      
+      // Accedemos al gestor de memoria usando Riverpod en lugar de Get.find
+      final gestorMemoria = ref.read(memoriaColoresProvider.notifier);
       final List<Color> coloresDetectados = [];
 
       for (int i = 0; i < boxes.length; i++) {
@@ -95,9 +96,8 @@ class ServicioIAVision extends GetxService {
 
         bool usaMemoria = probsMem.any((p) => p > 0);
         
-        // Si no hay coincidencias de memoria, CNN y HSV retoman el 100% del peso proporcionalmente
-        double wT = usaMemoria ? _pesoTFLite : _pesoTFLite + (_pesoMemory * 0.6); // 0.30 -> 0.60
-        double wH = usaMemoria ? _pesoHSV : _pesoHSV + (_pesoMemory * 0.4);       // 0.20 -> 0.40
+        double wT = usaMemoria ? _pesoTFLite : _pesoTFLite + (_pesoMemory * 0.6); 
+        double wH = usaMemoria ? _pesoHSV : _pesoHSV + (_pesoMemory * 0.4);       
         double wM = usaMemoria ? _pesoMemory : 0.0;
 
         debugPrint('[FUSION] Pesos aplicados -> CNN:$wT, HSV:$wH, KNN:$wM');
@@ -127,7 +127,8 @@ class ServicioIAVision extends GetxService {
   void registrarCorrecciones(List<Color> originales, List<Color> corregidos) {
     if (_hsvCache.length != originales.length) return;
     
-    final gestorMemoria = Get.find<GestorMemoriaColores>();
+    // Inyección de dependencia nativa
+    final gestorMemoria = ref.read(memoriaColoresProvider.notifier);
     
     for (int i = 0; i < originales.length; i++) {
       if (originales[i] != corregidos[i]) {
@@ -177,7 +178,6 @@ class ServicioIAVision extends GetxService {
       double dv = (hsv.value - centroide.value).abs();
       double dist = math.sqrt((dh*dh) + (ds*ds) + (dv*dv));
       
-      // 🔥 SOLUCIÓN: Suavizado termodinámico. El +0.10 evita que HSV lance probabilidades "tercas" del 99%.
       double invDist = 1.0 / (dist + 0.10); 
       distanciasInversas.add(invDist);
       suma += invDist;
@@ -197,8 +197,6 @@ class ServicioIAVision extends GetxService {
     final List<double> logits = tensorSalida[0];
     final double maxLogit = logits.reduce((a, b) => a > b ? a : b);
     
-    // 🔥 SOLUCIÓN: Temperature Scaling aplicado a la CNN (temp = 1.8). 
-    // Obliga al modelo a admitir un margen de duda, permitiendo a la Memoria anularlo si es necesario.
     double temperature = 1.8;
     final List<double> expLogits = logits.map((v) => math.exp((v - maxLogit) / temperature)).toList();
     final double sumExp = expLogits.reduce((a, b) => a + b);
@@ -284,3 +282,11 @@ class _YoloBox {
   final double score;
   const _YoloBox({required this.rect, required this.score});
 }
+
+// Declaración del Provider para Inyectar en cualquier parte de la app
+final iaVisionProvider = Provider<ServicioIAVision>((ref) {
+  final servicio = ServicioIAVision(ref);
+  // Aseguramos que la memoria de TFLite se libere si el servicio llega a destruirse
+  ref.onDispose(() => servicio.dispose());
+  return servicio;
+});

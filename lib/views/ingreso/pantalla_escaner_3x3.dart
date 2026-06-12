@@ -1,161 +1,205 @@
-import 'dart:math';
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../rutas/rutas_app.dart';
 import '../../gestores/cubo_3x3/gestor_escaner_3x3.dart';
 import '../../gestores/cubo_3x3/gestor_reproduccion_3x3.dart';
-import '../../gestores/globales/gestor_configuracion.dart';
-import '../../modelos/estado_cubo_3x3.dart';
 import '../../servicios/solvers/solver_service.dart';
 import '../../widgets/comunes/fondo_decorativo.dart';
 
-class PantallaEscaner3x3 extends StatelessWidget {
+// --- PROVIDER DE UI PARA EL ESCÁNER 3X3 ---
+// Maneja el estado de carga (círculo girando) y la llamada al Solver en C++
+class Escaner3x3UiNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  Future<GestorReproduccion3x3> ejecutarResolucion() async {
+    state = true;
+    try {
+      final gestor = ref.read(gestorEscaner3x3Provider.notifier);
+      
+      // Valida físicamente el cubo y lo transforma al modelo matemático
+      final estadoValidado = gestor.generarEstadoYValidar();
+      
+      if (estadoValidado == null) {
+        // El error específico ya fue detectado por Validador3x3
+        throw Exception(ref.read(gestorEscaner3x3Provider).errorValidacion ?? "Configuración imposible.");
+      }
+
+      String cadenaSolver = estadoValidado.generarCadenaSolver();
+      final resultado = await SolverService.solveCube(cadenaSolver);
+
+      if (!resultado.valid) {
+        throw Exception(resultado.error.isNotEmpty ? resultado.error : "Lectura incorrecta de colores. Revisa las caras.");
+      }
+
+      if (resultado.solved && resultado.moves.isEmpty) {
+        throw Exception("✅ El cubo ya está resuelto.");
+      }
+
+      return GestorReproduccion3x3(
+        ref: ref,
+        estadoInicial: estadoValidado,
+        algoritmoSolucion: resultado.moves,
+      );
+    } finally {
+      state = false;
+    }
+  }
+}
+
+final escaner3x3UiProvider = NotifierProvider.autoDispose<Escaner3x3UiNotifier, bool>(Escaner3x3UiNotifier.new);
+
+// --- VISTA PRINCIPAL DEL ESCÁNER 3X3 ---
+class PantallaEscaner3x3 extends ConsumerWidget {
   const PantallaEscaner3x3({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    // Instanciamos el gestor de estado para el escáner del 3x3
-    final gestor = Get.put(GestorEscaner3x3());
-    final calculando = false.obs;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final estadoEscaner = ref.watch(gestorEscaner3x3Provider);
+    final gestor = ref.read(gestorEscaner3x3Provider.notifier);
+    
+    final estaCalculando = ref.watch(escaner3x3UiProvider);
+    final uiNotifier = ref.read(escaner3x3UiProvider.notifier);
 
-    Future<void> resolverCubo() async {
-      try {
-        calculando.value = true;
-        
-        // 1. Convertimos los colores físicos a los enteros (0 a 5) que espera el modelo
-        List<int> pegatinasInt = gestor.obtenerPegatinasPlanas().map((c) => _colorAInt(c!)).toList();
-        
-        // 2. Generamos el estado matemático
-        EstadoCubo3x3 estadoLimpio = EstadoCubo3x3(pegatinasInt);
-        String cadenaSolver = estadoLimpio.generarCadenaSolver();
+    final esOscuro = Theme.of(context).brightness == Brightness.dark;
+    final colorTexto = esOscuro ? Colors.white : Colors.black87;
 
-        // 3. Llamamos al motor nativo C++
-        final resultado = await SolverService.solveCube(cadenaSolver);
-
-        if (!resultado.valid) {
-          _mostrarSnack('Error', resultado.error.isNotEmpty ? resultado.error : "Cubo escaneado incorrectamente.", true);
-          return;
+    // Escuchar reactivamente los errores de validación arrojados por el modelo
+    ref.listen<GestorEscaner3x3State>(
+      gestorEscaner3x3Provider,
+      (previous, current) {
+        if (current.errorValidacion != null && 
+            (previous?.errorValidacion != current.errorValidacion)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                current.errorValidacion!,
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+              ),
+              backgroundColor: Colors.red.shade800,
+              behavior: SnackBarBehavior.floating,
+              margin: const EdgeInsets.all(16),
+              duration: const Duration(seconds: 4),
+            ),
+          );
         }
-
-        if (resultado.solved && resultado.moves.isEmpty) {
-          _mostrarSnack('Aviso', 'El cubo ya está resuelto.', false);
-          return;
-        }
-
-        // 4. Iniciamos la reproducción y navegamos a la solución
-        final gestorReproduccion = GestorReproduccion3x3(
-          estadoInicial: estadoLimpio,
-          algoritmoSolucion: resultado.moves,
-        );
-        Get.toNamed('/solucion-pasos-3x3', arguments: gestorReproduccion);
-
-      } catch (e) {
-        _mostrarSnack('Error', 'Error procesando el cubo: $e', true);
-      } finally {
-        calculando.value = false;
-      }
-    }
-
-    final txtColor = Get.isDarkMode ? Colors.white : Colors.black87;
+      },
+    );
 
     return Scaffold(
       backgroundColor: Colors.transparent,
+      appBar: AppBar(
+        title: const Text('Escáner Inteligente 3x3'),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back_ios_new_rounded, color: colorTexto),
+          onPressed: () => context.pop(),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.cleaning_services_rounded),
+            tooltip: 'Reiniciar Escáner',
+            onPressed: estaCalculando ? null : () => gestor.limpiarEscaneo(),
+          ),
+        ],
+      ),
+      extendBodyBehindAppBar: true,
       body: FondoDecorativo(
         child: SafeArea(
           child: Column(
             children: [
-              // --- HEADER ---
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                child: Row(
-                  children: [
-                    IconButton(
-                      icon: Icon(Icons.arrow_back_ios_new_rounded, color: txtColor),
-                      onPressed: () {
-                        Get.find<GestorConfiguracion>().ejecutarVibracion();
-                        Get.delete<GestorEscaner3x3>();
-                        Get.back();
-                      },
-                    ),
-                    Expanded(
-                      child: Text(
-                        'Escáner 3×3',
-                        style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: Get.theme.colorScheme.primary),
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: gestor.reiniciarEscaner,
-                      icon: const Icon(Icons.refresh, size: 18),
-                      label: const Text('Reiniciar'),
-                    ),
-                  ],
-                ),
+              const SizedBox(height: 24),
+              Text(
+                'Desarrollo Plano',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: colorTexto),
               ),
-
-              // --- INSTRUCCIONES ---
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: Text(
-                  'Toca cada recuadro para abrir la cámara.\nSostén el cubo de frente según te indique la IA.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13, color: txtColor.withOpacity(0.65)),
-                ),
+              const SizedBox(height: 8),
+              Text(
+                'Toca cualquier cara vacía con el icono de\ncámara para escanearla.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: colorTexto.withOpacity(0.7)),
               ),
-
-              // --- CRUZ 2D (MINIMAPA) ---
+              const SizedBox(height: 32),
+              
+              // Mapa interactivo 2D construido manualmente (Arquitectura idéntica al 2x2)
               Expanded(
-                child: LayoutBuilder(
-                  builder: (ctx, box) {
-                    final double cellPorAncho = box.maxWidth / 13.0;
-                    final double cellPorAlto = box.maxHeight / 9.6;
-                    final double tamanoSticker = min(cellPorAncho, cellPorAlto);
-
-                    return Center(
-                      child: FittedBox(
-                        fit: BoxFit.contain,
-                        child: GetBuilder<GestorEscaner3x3>(
-                          builder: (ctrl) => _construirCruz(ctrl, tamanoSticker),
-                        ),
+                child: Center(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const SizedBox(width: 76),
+                              _construirCara('U', estadoEscaner.carasEscaneadas['U'], context, ref),
+                              const SizedBox(width: 76),
+                              const SizedBox(width: 76),
+                            ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              _construirCara('L', estadoEscaner.carasEscaneadas['L'], context, ref),
+                              _construirCara('F', estadoEscaner.carasEscaneadas['F'], context, ref),
+                              _construirCara('R', estadoEscaner.carasEscaneadas['R'], context, ref),
+                              _construirCara('B', estadoEscaner.carasEscaneadas['B'], context, ref),
+                            ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const SizedBox(width: 76),
+                              _construirCara('D', estadoEscaner.carasEscaneadas['D'], context, ref),
+                              const SizedBox(width: 76),
+                              const SizedBox(width: 76),
+                            ],
+                          ),
+                        ],
                       ),
-                    );
-                  },
+                    ),
+                  ),
                 ),
               ),
 
-              // --- BOTÓN RESOLVER ---
-              GetBuilder<GestorEscaner3x3>(
-                builder: (_) => Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 54,
-                    child: Obx(() {
-                      bool bloqueado = !gestor.estaCompleto() || calculando.value;
-                      return FilledButton.icon(
-                        onPressed: bloqueado ? null : () {
-                          Get.find<GestorConfiguracion>().ejecutarVibracion();
-                          resolverCubo();
-                        },
-                        icon: calculando.value
-                            ? const SizedBox(
-                                width: 24,
-                                height: 24,
-                                child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
-                              )
-                            : const Icon(Icons.auto_awesome),
-                        label: Text(
-                          calculando.value ? 'PROCESANDO IA...' : 'RESOLVER CUBO',
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 1.2),
-                        ),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.green.shade600,
-                          disabledBackgroundColor: Colors.grey.shade400,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                        ),
-                      );
-                    }),
+              // Botón de Resolver Inferior
+              Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 56,
+                  child: FilledButton.icon(
+                    onPressed: (estaCalculando || !gestor.estanTodasLasCarasListas()) ? null : () async {
+                      try {
+                        final reproductor = await uiNotifier.ejecutarResolucion();
+                        if (context.mounted) {
+                          context.push(RutasApp.solucionPasos3x3, extra: reproductor);
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(e.toString().replaceAll('Exception: ', '')),
+                              backgroundColor: Colors.red.shade800,
+                            ),
+                          );
+                        }
+                      }
+                    },
+                    icon: estaCalculando 
+                        ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                        : const Icon(Icons.memory_rounded),
+                    label: Text(estaCalculando ? 'Calculando...' : 'Resolver Cubo', style: const TextStyle(fontSize: 18)),
+                    style: FilledButton.styleFrom(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
                   ),
                 ),
               ),
@@ -166,126 +210,54 @@ class PantallaEscaner3x3 extends StatelessWidget {
     );
   }
 
-  // --- WIDGETS PRIVADOS ---
+  // Widget para dibujar cada cara interactiva de 3x3 y manejar la navegación a la cámara
+  Widget _construirCara(String nombreCara, List<Color>? colores, BuildContext context, WidgetRef ref) {
+    final estaVacia = colores == null || colores.length != 9;
 
-  Widget _construirCruz(GestorEscaner3x3 ctrl, double sizeSticker) {
-    final double gapCara = sizeSticker * 0.8;
-    final double tamanoCara = (sizeSticker * 3) + (sizeSticker * 0.1 * 2);
-
-    final vacio = SizedBox(width: tamanoCara, height: tamanoCara);
-    final rowGap = SizedBox(height: gapCara);
-    final colGap = SizedBox(width: gapCara);
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // Fila 1: U (Arriba) -> Índice Kociemba 0
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            vacio, colGap, _construirCaraClick(ctrl, 0, 'U\nArriba', sizeSticker, tamanoCara), colGap, vacio, colGap, vacio
-          ],
-        ),
-        rowGap,
-        // Fila 2: L (4), F (2), R (1), B (5)
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _construirCaraClick(ctrl, 4, 'L\nIzquierda', sizeSticker, tamanoCara), colGap,
-            _construirCaraClick(ctrl, 2, 'F\nFrente', sizeSticker, tamanoCara), colGap,
-            _construirCaraClick(ctrl, 1, 'R\nDerecha', sizeSticker, tamanoCara), colGap,
-            _construirCaraClick(ctrl, 5, 'B\nAtrás', sizeSticker, tamanoCara),
-          ],
-        ),
-        rowGap,
-        // Fila 3: D (Abajo) -> Índice Kociemba 3
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            vacio, colGap, _construirCaraClick(ctrl, 3, 'D\nAbajo', sizeSticker, tamanoCara), colGap, vacio, colGap, vacio
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _construirCaraClick(GestorEscaner3x3 ctrl, int indiceCara, String titulo, double sizeSticker, double tamanoCara) {
-    bool estaEscaneada = ctrl.caraEstaEscaneada(indiceCara);
-    List<Color> colores = ctrl.obtenerColoresCara(indiceCara);
-    final gap = sizeSticker * 0.1;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(titulo, textAlign: TextAlign.center, style: TextStyle(fontSize: sizeSticker * 0.5, fontWeight: FontWeight.bold, color: Colors.grey.shade600)),
-        SizedBox(height: gap * 3),
-        GestureDetector(
-          // 🔥 CORRECCIÓN: Hacemos la función asíncrona para esperar la respuesta de la cámara 🔥
-          onTap: () async {
-            Get.find<GestorConfiguracion>().ejecutarVibracion();
-            
-            // Navegamos a la cámara y nos quedamos esperando el resultado (los 9 colores)
-            final resultado = await Get.toNamed('/camara-3x3', arguments: {
-              'indiceCara': indiceCara,
-              'nombreCara': titulo.replaceAll('\n', ' ')
-            });
-
-            // Si el usuario aceptó la foto y la cámara devolvió los colores, los guardamos.
-            // Esto actualizará automáticamente el ícono por la cuadrícula y verificará el botón Resolver.
-            if (resultado != null && resultado is List<Color>) {
-              ctrl.guardarCaraEscaneada(indiceCara, resultado);
-            }
-          },
-          child: Container(
-            width: tamanoCara,
-            height: tamanoCara,
-            decoration: BoxDecoration(
-              color: estaEscaneada ? Colors.black87 : Get.theme.cardColor.withOpacity(0.5),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: estaEscaneada ? Colors.transparent : Colors.blue.withOpacity(0.5), width: 2),
-            ),
-            child: estaEscaneada
-                ? GridView.builder(
-                    physics: const NeverScrollableScrollPhysics(),
-                    padding: EdgeInsets.all(gap),
-                    itemCount: 9,
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 3,
-                      crossAxisSpacing: gap,
-                      mainAxisSpacing: gap,
-                    ),
-                    itemBuilder: (_, i) => Container(
-                      decoration: BoxDecoration(
-                        color: colores[i],
-                        borderRadius: BorderRadius.circular(sizeSticker * 0.2),
-                      ),
-                    ),
-                  )
-                : Icon(Icons.camera_alt_rounded, color: Colors.blue.withOpacity(0.7), size: tamanoCara * 0.4),
+    return GestureDetector(
+      onTap: () async {
+        // Viajamos a la cámara y esperamos los colores de retorno (exactamente como se diseñó el flujo interactivo)
+        final coloresCapturados = await context.push<List<Color>>(RutasApp.camara3x3);
+        
+        // Si el usuario aceptó la lectura en la cámara, inyectamos los colores al gestor
+        if (coloresCapturados != null && coloresCapturados.length == 9) {
+          ref.read(gestorEscaner3x3Provider.notifier).guardarCara(nombreCara, coloresCapturados);
+        }
+      },
+      child: Container(
+        width: 72,
+        height: 72,
+        margin: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          color: estaVacia ? Colors.blueAccent.withOpacity(0.1) : Colors.black87,
+          border: Border.all(
+            color: estaVacia ? Colors.blueAccent : Colors.black, 
+            width: estaVacia ? 2 : 2.5
           ),
+          borderRadius: BorderRadius.circular(6),
         ),
-      ],
-    );
-  }
-
-  int _colorAInt(Color c) {
-    if (c == Colors.white) return 0;
-    if (c == Colors.red) return 1;
-    if (c == Colors.green) return 2;
-    if (c == Colors.yellow) return 3;
-    if (c == Colors.orange) return 4;
-    if (c == Colors.blue) return 5;
-    return 0; // Fallback
-  }
-
-  void _mostrarSnack(String titulo, String msg, bool esError) {
-    Get.snackbar(
-      titulo,
-      msg,
-      snackPosition: SnackPosition.BOTTOM,
-      backgroundColor: esError ? Colors.red.shade800 : Colors.green.shade700,
-      colorText: Colors.white,
-      margin: const EdgeInsets.all(16),
+        child: estaVacia
+            ? const Center(
+                child: Icon(Icons.camera_alt_rounded, color: Colors.blueAccent, size: 28),
+              )
+            : ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: GridView.builder(
+                  physics: const NeverScrollableScrollPhysics(),
+                  padding: EdgeInsets.zero,
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3, crossAxisSpacing: 1.5, mainAxisSpacing: 1.5,
+                  ),
+                  itemCount: 9,
+                  itemBuilder: (context, i) => Container(
+                    decoration: BoxDecoration(
+                      color: colores[i],
+                      borderRadius: BorderRadius.circular(1.5),
+                    ),
+                  ),
+                ),
+              ),
+      ),
     );
   }
 }

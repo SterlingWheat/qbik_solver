@@ -1,78 +1,66 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../gestores/cubo_3x3/gestor_ingreso_3x3.dart';
 
-class PaletaColores3x3 extends StatelessWidget {
-  final GestorIngreso3x3 gestor;
-
-  const PaletaColores3x3({super.key, required this.gestor});
+class PaletaColores3x3 extends ConsumerWidget {
+  const PaletaColores3x3({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final esOscuro = Get.isDarkMode;
-    final colorPrimario = Get.theme.colorScheme.primary;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final estado = ref.watch(gestorIngreso3x3Provider);
+    final notifier = ref.read(gestorIngreso3x3Provider.notifier);
 
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
-      decoration: BoxDecoration(
-        color: esOscuro 
-            ? Colors.white.withOpacity(0.05) 
-            : Colors.black.withOpacity(0.03),
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: GestorIngreso3x3.coloresOficiales.map((color) {
-          final cantidadUsada = gestor.obtenerCantidadColor(color);
-          // Límite máximo de 9 piezas por cada color en un 3x3
-          final disponibles = 9 - cantidadUsada; 
-          final estaSeleccionado = gestor.colorSeleccionado == color;
-          final agotado = disponibles == 0;
+    return Wrap(
+      spacing: 16,
+      runSpacing: 16,
+      alignment: WrapAlignment.center,
+      children: GestorIngreso3x3.coloresOficiales.map((color) {
+        final estaSeleccionado = estado.colorSeleccionado == color;
+        final cantidadUsada = notifier.obtenerCantidadColor(color);
+        final estaAgotado = cantidadUsada >= 9; // Un cubo tradicional solo tiene 9 pegatinas por color
 
-          return GestureDetector(
-            onTap: agotado && !estaSeleccionado ? null : () => gestor.seleccionarColor(color),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              width: 50,
-              height: 50,
-              decoration: BoxDecoration(
-                color: color,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: estaSeleccionado 
-                      ? colorPrimario 
-                      : Colors.grey.withOpacity(0.5),
-                  width: estaSeleccionado ? 4 : 1,
-                ),
-                boxShadow: estaSeleccionado ? [
-                  BoxShadow(color: color.withOpacity(0.5), blurRadius: 10, spreadRadius: 2)
-                ] : [],
-                // Efecto de oscurecimiento si ya usamos las 9 piezas
-                gradient: agotado && !estaSeleccionado ? LinearGradient(
-                  colors: [Colors.black.withOpacity(0.6), Colors.black.withOpacity(0.6)]
-                ) : null,
+        return GestureDetector(
+          onTap: () {
+            notifier.seleccionarColor(color);
+          },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: estaSeleccionado ? Colors.white : Colors.transparent,
+                width: 3,
               ),
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.6),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Text(
-                    '$disponibles',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ),
+              boxShadow: estaSeleccionado
+                  ? [
+                      BoxShadow(
+                        color: color.withOpacity(0.6),
+                        blurRadius: 10,
+                        spreadRadius: 2,
+                      )
+                    ]
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.2),
+                        blurRadius: 4,
+                        offset: const Offset(0, 2),
+                      )
+                    ],
             ),
-          );
-        }).toList(),
-      ),
+            child: estaAgotado
+                ? Icon(
+                    Icons.check_rounded, 
+                    color: color == Colors.white || color == Colors.yellow 
+                        ? Colors.black54 
+                        : Colors.white70
+                  )
+                : null,
+          ),
+        );
+      }).toList(),
     );
   }
 }

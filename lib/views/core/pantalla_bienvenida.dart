@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:go_router/go_router.dart'; // Sustituye a Get
 import '../../rutas/rutas_app.dart';
 import '../../widgets/comunes/fondo_decorativo.dart';
 import '../../widgets/comunes/logo_animado.dart';
-import '../../servicios/solvers/solver_service.dart'; // Importamos el motor nativo
+import '../../servicios/solvers/solver_service.dart';
 
 class PantallaBienvenida extends StatefulWidget {
   const PantallaBienvenida({super.key});
@@ -27,14 +27,13 @@ class _PantallaBienvenidaState extends State<PantallaBienvenida> {
       _mensajeEstado = "Cargando motor de IA nativo...";
     });
 
-    // Llamamos a la inicialización en C++ a través de JNI
     bool exito = await SolverService.init();
 
     if (exito) {
-      // Esperamos un instante extra para que la animación se aprecie
       await Future.delayed(const Duration(milliseconds: 800));
       if (mounted) {
-        Get.offNamed(RutasApp.menuPrincipal);
+        // Enrutamiento nativo con GoRouter
+        context.go(RutasApp.menuPrincipal);
       }
     } else {
       if (mounted) {
@@ -54,7 +53,7 @@ class _PantallaBienvenidaState extends State<PantallaBienvenida> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const LogoAnimado(), // <-- CORRECCIÓN: Llamada sin argumentos
+              const LogoAnimado(),
               const SizedBox(height: 40),
               
               if (!_huboError)

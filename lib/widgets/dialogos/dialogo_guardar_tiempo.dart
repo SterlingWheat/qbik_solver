@@ -1,19 +1,27 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../gestores/globales/gestor_configuracion.dart';
+import '../../gestores/globales/gestor_estadisticas.dart';
 
-class DialogoGuardarTiempo extends StatelessWidget {
-  final String tiempo;
+class DialogoGuardarTiempo extends ConsumerWidget {
+  final int milisegundos;
   final String disciplina;
+  final VoidCallback alGuardar;
+  final VoidCallback alDescartar;
 
   const DialogoGuardarTiempo({
     super.key,
-    required this.tiempo,
+    required this.milisegundos,
     required this.disciplina,
+    required this.alGuardar,
+    required this.alDescartar,
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Reutilizamos el formateador estático del gestor de estadísticas
+    final tiempoFormateado = GestorEstadisticas.formatearMilisegundos(milisegundos);
+
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       title: const Text('¡Tiempo detenido!', textAlign: TextAlign.center),
@@ -24,17 +32,17 @@ class DialogoGuardarTiempo extends StatelessWidget {
             disciplina,
             style: TextStyle(
               fontSize: 16,
-              color: Get.theme.colorScheme.primary,
+              color: Theme.of(context).colorScheme.primary, // Color dinámico sin Get.theme
               fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 8),
           Text(
-            tiempo,
+            tiempoFormateado,
             style: const TextStyle(
               fontSize: 40,
               fontWeight: FontWeight.bold,
-              fontFamily: 'monospace', // Fuente monoespaciada para números
+              fontFamily: 'monospace',
             ),
           ),
           const SizedBox(height: 16),
@@ -48,17 +56,15 @@ class DialogoGuardarTiempo extends StatelessWidget {
       actions: [
         TextButton(
           onPressed: () {
-            Get.find<GestorConfiguracion>().ejecutarVibracion();
-            // Retorna false para indicar que NO se guarda
-            Get.back(result: false); 
+            ref.read(configuracionProvider.notifier).ejecutarVibracion();
+            alDescartar(); // Ejecuta la función de descarte proporcionada por la vista
           },
           child: const Text('Descartar', style: TextStyle(color: Colors.redAccent)),
         ),
         FilledButton(
           onPressed: () {
-            Get.find<GestorConfiguracion>().ejecutarVibracion();
-            // Retorna true para indicar que SÍ se guarda
-            Get.back(result: true); 
+            ref.read(configuracionProvider.notifier).ejecutarVibracion();
+            alGuardar(); // Ejecuta la función de guardado proporcionada por la vista
           },
           style: FilledButton.styleFrom(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),

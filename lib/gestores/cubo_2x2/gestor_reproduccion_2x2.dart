@@ -1,25 +1,26 @@
 import 'dart:async';
-import 'package:get/get.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../modelos/estado_cubo_2x2.dart';
 import '../../gestores/globales/gestor_configuracion.dart';
 import '../../gestores/globales/gestor_voz.dart';
 
-/// Controlador de estado para manejar la "Línea de Tiempo" de la resolución.
-/// Actúa como el motor lógico detrás de los botones de un reproductor de video.
-class GestorReproduccion2x2 extends GetxController {
+/// Controlador de estado convertido a ChangeNotifier para convivir
+/// fluidamente con GoRouter al ser pasado como argumento (extra).
+class GestorReproduccion2x2 extends ChangeNotifier {
+  final Ref ref; // Inyectado para poder leer dependencias globales sin Get.find
   final EstadoCubo2x2 _estadoInicial;
   final List<String> algoritmoSolucion;
   
-  // Línea de tiempo pre-calculada con el estado exacto del cubo en cada paso
   late final List<EstadoCubo2x2> _historialEstados;
 
   int _pasoActual = 0;
   bool _estaReproduciendo = false;
-  
-  // Reemplazamos el Timer por un ID de ciclo para cancelar bucles asíncronos al pausar
   int _idReproduccionActual = 0; 
 
   GestorReproduccion2x2({
+    required this.ref,
     required EstadoCubo2x2 estadoInicial,
     required this.algoritmoSolucion,
   }) : _estadoInicial = estadoInicial {
@@ -27,15 +28,15 @@ class GestorReproduccion2x2 extends GetxController {
   }
 
   @override
-  void onClose() {
+  void dispose() {
     _estaReproduciendo = false;
     _idReproduccionActual++;
     try {
-      Get.find<GestorVoz>().detener();
+      ref.read(vozProvider).detener();
     } catch (e) {
       // Ignorar si el gestor no está disponible
     }
-    super.onClose();
+    super.dispose();
   }
 
   void _precalcularLineaDeTiempo() {
@@ -48,8 +49,6 @@ class GestorReproduccion2x2 extends GetxController {
     }
   }
 
-  // --- GETTERS ---
-
   EstadoCubo2x2 get estadoActual => _historialEstados[_pasoActual];
   int get pasoActual => _pasoActual;
   int get totalPasos => algoritmoSolucion.length;
@@ -60,21 +59,16 @@ class GestorReproduccion2x2 extends GetxController {
     return algoritmoSolucion[_pasoActual - 1];
   }
 
-  // --- LÓGICA DE NARRACIÓN DE VOZ ---
-  
   Future<void> _narrarPasoActual() async {
     try {
-      final gestorConfig = Get.find<GestorConfiguracion>();
-      if (gestorConfig.narracionVozActiva.value && _pasoActual > 0) {
-        // Al usar await aquí, pausamos la ejecución hasta que la voz termine
-        await Get.find<GestorVoz>().narrarMovimiento(movimientoActualStr);
+      final configState = ref.read(configuracionProvider);
+      if (configState.narracionVozActiva && _pasoActual > 0) {
+        await ref.read(vozProvider).narrarMovimiento(movimientoActualStr);
       }
     } catch (e) {
-      // Prevenir cuelgues si el gestor de voz no existe
+      // Prevenir cuelgues
     }
   }
-
-  // --- CONTROLES DEL REPRODUCTOR ---
 
   void alternarReproduccion() {
     if (_estaReproduciendo) {
@@ -90,36 +84,27 @@ class GestorReproduccion2x2 extends GetxController {
   void _reproducir() async {
     _estaReproduciendo = true;
     _idReproduccionActual++;
-    final int idCiclo = _idReproduccionActual; // Guardamos el ID de este bucle específico
-    update();
+    final int idCiclo = _idReproduccionActual; 
+    notifyListeners(); // Reemplaza update()
 
-    // Narramos el paso en el que estamos antes de empezar a avanzar
-    if (_pasoActual > 0) {
-      await _narrarPasoActual();
-    }
+    if (_pasoActual > 0) await _narrarPasoActual();
 
-    // Bucle asíncrono: avanza solo si seguimos reproduciendo y es el mismo clic de Play
     while (_estaReproduciendo && _pasoActual < totalPasos && _idReproduccionActual == idCiclo) {
-      
-      // Pequeña pausa natural antes del siguiente giro
       await Future.delayed(const Duration(milliseconds: 400));
       if (!_estaReproduciendo || _idReproduccionActual != idCiclo) break;
 
       _pasoActual++;
-      update();
+      notifyListeners(); // Reemplaza update()
 
-      final bool vozActiva = Get.find<GestorConfiguracion>().narracionVozActiva.value;
+      final bool vozActiva = ref.read(configuracionProvider).narracionVozActiva;
       
       if (vozActiva) {
-        // El bucle se detiene automáticamente aquí hasta que la IA termine de hablar
         await _narrarPasoActual();
       } else {
-        // Si no hay voz, aplicamos un temporizador estándar de 1 segundo
         await Future.delayed(const Duration(milliseconds: 1000));
       }
     }
 
-    // Al terminar el algoritmo, auto-pausar
     if (_pasoActual >= totalPasos && _idReproduccionActual == idCiclo) {
       pausar();
     }
@@ -127,15 +112,13 @@ class GestorReproduccion2x2 extends GetxController {
 
   void pausar() {
     _estaReproduciendo = false;
-    _idReproduccionActual++; // Esto "rompe" instantáneamente el bucle while superior
+    _idReproduccionActual++; 
     
     try {
-      Get.find<GestorVoz>().detener();
-    } catch (e) {
-      // Ignorar
-    }
+      ref.read(vozProvider).detener();
+    } catch (e) {}
     
-    update(); 
+    notifyListeners(); 
   }
 
   void avanzar() {
@@ -143,7 +126,7 @@ class GestorReproduccion2x2 extends GetxController {
     if (_pasoActual < totalPasos) {
       _pasoActual++;
       _narrarPasoActual(); 
-      update(); 
+      notifyListeners(); 
     }
   }
 
@@ -152,7 +135,7 @@ class GestorReproduccion2x2 extends GetxController {
     if (_pasoActual > 0) {
       _pasoActual--;
       _narrarPasoActual(); 
-      update(); 
+      notifyListeners(); 
     }
   }
 
@@ -161,7 +144,7 @@ class GestorReproduccion2x2 extends GetxController {
     if (paso >= 0 && paso <= totalPasos) {
       _pasoActual = paso;
       _narrarPasoActual(); 
-      update(); 
+      notifyListeners(); 
     }
   }
 }

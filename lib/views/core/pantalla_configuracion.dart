@@ -1,19 +1,24 @@
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart'; // Sustituye a Get
+import 'package:go_router/go_router.dart';
+
 import '../../gestores/globales/gestor_configuracion.dart';
+import '../../providers/tema_provider.dart';
 import '../../widgets/comunes/fondo_decorativo.dart';
 
-class PantallaConfiguracion extends StatelessWidget {
+// Convertimos a ConsumerWidget para escuchar a Riverpod
+class PantallaConfiguracion extends ConsumerWidget {
   const PantallaConfiguracion({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final gestorConfig = Get.find<GestorConfiguracion>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Escuchamos los estados de forma reactiva en vez de usar Obx
+    final configState = ref.watch(configuracionProvider);
+    final configNotifier = ref.read(configuracionProvider.notifier);
     
-    // 🔥 EL ARREGLO ESTÁ AQUÍ:
-    // Al usar Theme.of(context), vinculamos TODA esta pantalla al cambio de tema.
-    // Cuando el switch activa Get.changeThemeMode(), esto recalcula todo al instante.
-    final esOscuro = Theme.of(context).brightness == Brightness.dark;
+    final esOscuro = ref.watch(temaProvider);
+    final temaNotifier = ref.read(temaProvider.notifier);
+    
     final colorTexto = esOscuro ? Colors.white : Colors.black87;
 
     return Scaffold(
@@ -29,8 +34,8 @@ class PantallaConfiguracion extends StatelessWidget {
                   IconButton(
                     icon: Icon(Icons.arrow_back_ios_new_rounded, color: colorTexto),
                     onPressed: () {
-                      gestorConfig.ejecutarVibracion();
-                      Get.back(); 
+                      configNotifier.ejecutarVibracion();
+                      context.pop(); // Reemplaza Get.back()
                     },
                   ),
                   const SizedBox(width: 12),
@@ -51,35 +56,34 @@ class PantallaConfiguracion extends StatelessWidget {
                     esOscuro: esOscuro,
                     titulo: 'Apariencia',
                     hijos: [
-                      Obx(() => ListTile(
-                        onTap: () => gestorConfig.establecerTemaOscuro(!gestorConfig.esTemaOscuro.value),
+                      ListTile(
+                        onTap: () => temaNotifier.alternarTema(),
                         leading: Icon(Icons.dark_mode_rounded, color: Theme.of(context).colorScheme.primary),
                         title: Text('Tema Oscuro', style: TextStyle(color: colorTexto, fontWeight: FontWeight.w500)),
                         subtitle: Text('Reduce la fatiga visual', style: TextStyle(color: colorTexto.withOpacity(0.6))),
                         trailing: Switch(
-                          value: gestorConfig.esTemaOscuro.value,
-                          onChanged: (valor) => gestorConfig.establecerTemaOscuro(valor),
+                          value: esOscuro, // Leído directamente desde Riverpod
+                          onChanged: (valor) => temaNotifier.establecerTemaOscuro(valor),
                         ),
-                      )),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 24),
                   
-                  // 🔥 NUEVA SECCIÓN: Inteligencia Artificial
                   _construirSeccion(
                     esOscuro: esOscuro,
                     titulo: 'Inteligencia Artificial',
                     hijos: [
-                      Obx(() => ListTile(
-                        onTap: () => gestorConfig.establecerUsarGeminiAPI(!gestorConfig.usarGeminiAPI.value),
+                      ListTile(
+                        onTap: () => configNotifier.establecerUsarGeminiAPI(!configState.usarGeminiAPI),
                         leading: Icon(Icons.cloud_sync_rounded, color: Theme.of(context).colorScheme.primary),
                         title: Text('Escáner en la Nube (Gemini)', style: TextStyle(color: colorTexto, fontWeight: FontWeight.w500)),
                         subtitle: Text('Alta precisión. Requiere conexión a internet. Si se desactiva, usará el modelo rápido local.', style: TextStyle(color: colorTexto.withOpacity(0.6))),
                         trailing: Switch(
-                          value: gestorConfig.usarGeminiAPI.value,
-                          onChanged: (valor) => gestorConfig.establecerUsarGeminiAPI(valor),
+                          value: configState.usarGeminiAPI,
+                          onChanged: (valor) => configNotifier.establecerUsarGeminiAPI(valor),
                         ),
-                      )),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 24),
@@ -88,16 +92,16 @@ class PantallaConfiguracion extends StatelessWidget {
                     esOscuro: esOscuro,
                     titulo: 'Accesibilidad y Sistema',
                     hijos: [
-                      Obx(() => ListTile(
-                        onTap: () => gestorConfig.establecerNarracionVoz(!gestorConfig.narracionVozActiva.value),
+                      ListTile(
+                        onTap: () => configNotifier.establecerNarracionVoz(!configState.narracionVozActiva),
                         leading: Icon(Icons.record_voice_over_rounded, color: Theme.of(context).colorScheme.primary),
                         title: Text('Narración de Movimientos', style: TextStyle(color: colorTexto, fontWeight: FontWeight.w500)),
                         subtitle: Text('Lee en voz alta las instrucciones de la solución', style: TextStyle(color: colorTexto.withOpacity(0.6))),
                         trailing: Switch(
-                          value: gestorConfig.narracionVozActiva.value,
-                          onChanged: (valor) => gestorConfig.establecerNarracionVoz(valor),
+                          value: configState.narracionVozActiva,
+                          onChanged: (valor) => configNotifier.establecerNarracionVoz(valor),
                         ),
-                      )),
+                      ),
                     ],
                   ),
 
@@ -105,18 +109,18 @@ class PantallaConfiguracion extends StatelessWidget {
 
                   _construirSeccion(
                     esOscuro: esOscuro,
-                    titulo: 'Accesibilidad y Sistema',
+                    titulo: 'Retroalimentación Hápica',
                     hijos: [
-                      Obx(() => ListTile(
-                        onTap: () => gestorConfig.establecerVibracionActiva(!gestorConfig.vibracionActiva.value),
+                      ListTile(
+                        onTap: () => configNotifier.establecerVibracionActiva(!configState.vibracionActiva),
                         leading: Icon(Icons.vibration_rounded, color: Theme.of(context).colorScheme.primary),
                         title: Text('Vibración Háptica', style: TextStyle(color: colorTexto, fontWeight: FontWeight.w500)),
                         subtitle: Text('Respuesta física al pulsar botones', style: TextStyle(color: colorTexto.withOpacity(0.6))),
                         trailing: Switch(
-                          value: gestorConfig.vibracionActiva.value,
-                          onChanged: (valor) => gestorConfig.establecerVibracionActiva(valor),
+                          value: configState.vibracionActiva,
+                          onChanged: (valor) => configNotifier.establecerVibracionActiva(valor),
                         ),
-                      )),
+                      ),
                     ],
                   ),
                 ],
@@ -128,7 +132,6 @@ class PantallaConfiguracion extends StatelessWidget {
     );
   }
 
-  // Las variables esOscuro y colorTexto se pasan actualizadas a este método
   Widget _construirSeccion({required String titulo, required bool esOscuro, required List<Widget> hijos}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

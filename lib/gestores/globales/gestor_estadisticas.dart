@@ -1,26 +1,44 @@
-import 'package:get/get.dart';
 import 'dart:math';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-class GestorEstadisticas extends GetxController {
+// Definimos un alias para que el código sea más legible
+typedef MapaTiempos = Map<String, List<int>>;
+
+/// Gestor que almacena las estadísticas y tiempos guardados
+class GestorEstadisticas extends Notifier<MapaTiempos> {
   
-  // Estructura de datos reactiva (.obs) para almacenar los tiempos
-  var tiemposPorDisciplina = <String, List<int>>{
-    'Cubo 3x3': [],
-    'Cubo 2x2': [],
-    'Pyraminx': [],
-  }.obs;
+  @override
+  MapaTiempos build() {
+    // Estado inicial en Riverpod
+    return {
+      'Cubo 3x3': [],
+      'Cubo 2x2': [],
+      'Pyraminx': [],
+    };
+  }
 
-  /// Guarda un nuevo tiempo y actualiza la UI automáticamente
+  /// Guarda un nuevo tiempo reconstruyendo el mapa de forma inmutable
   void guardarTiempo(String disciplina, int milisegundos) {
-    if (tiemposPorDisciplina.containsKey(disciplina)) {
-      tiemposPorDisciplina[disciplina]!.add(milisegundos);
-      // refresh() le avisa a GetX que el contenido interno de la lista cambió
-      tiemposPorDisciplina.refresh(); 
+    // 1. Creamos una copia del mapa completo
+    final nuevoEstado = Map<String, List<int>>.from(state);
+    
+    if (!nuevoEstado.containsKey(disciplina)) {
+      nuevoEstado[disciplina] = [];
     }
+    
+    // 2. Creamos una copia de la lista específica de esa disciplina
+    final nuevaLista = List<int>.from(nuevoEstado[disciplina]!);
+    
+    // 3. Modificamos la nueva lista
+    nuevaLista.add(milisegundos);
+    
+    // 4. Asignamos la lista al mapa, y el mapa al estado global
+    nuevoEstado[disciplina] = nuevaLista;
+    state = nuevoEstado;
   }
 
   List<int> obtenerTiempos(String disciplina) {
-    return tiemposPorDisciplina[disciplina] ?? [];
+    return state[disciplina] ?? [];
   }
 
   // === CÁLCULOS DE KPIs ===
@@ -64,3 +82,6 @@ class GestorEstadisticas extends GetxController {
     return formateado;
   }
 }
+
+// Provider global para mantener los tiempos guardados mientras la app siga viva
+final estadisticasProvider = NotifierProvider<GestorEstadisticas, MapaTiempos>(GestorEstadisticas.new);
