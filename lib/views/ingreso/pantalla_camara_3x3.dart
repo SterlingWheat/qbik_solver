@@ -2,6 +2,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:permission_handler/permission_handler.dart'; // NUEVO: Para abrir ajustes del SO
 
 import '../../providers/camara_3x3_provider.dart';
 
@@ -21,14 +22,41 @@ class PantallaCamara3x3 extends ConsumerWidget {
       body: SafeArea(
         child: Stack(
           children: [
-            // 1. Vista de cámara en vivo (Solo visible si no se ha detectado nada aún)
-            if (camaraState.camaraInicializada && camaraState.controlador != null && camaraState.coloresDetectados == null)
+            // 1. ESTADO DE ERROR DE PERMISOS (Evita pantalla de carga infinita)
+            if (camaraState.errorPermiso != null)
+              Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.no_photography_outlined, color: Colors.white54, size: 72),
+                    const SizedBox(height: 16),
+                    Text(
+                      camaraState.errorPermiso!, 
+                      style: const TextStyle(color: Colors.white, fontSize: 16),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 24),
+                    FilledButton.icon(
+                      onPressed: () => openAppSettings(),
+                      icon: const Icon(Icons.settings),
+                      label: const Text("Abrir Configuración"),
+                    ),
+                    const SizedBox(height: 12),
+                    TextButton(
+                      onPressed: () => context.pop(),
+                      child: const Text("Volver al Escáner", style: TextStyle(color: Colors.white70)),
+                    )
+                  ],
+                ),
+              )
+            // 2. Vista de cámara en vivo (Solo visible si no se ha detectado nada aún)
+            else if (camaraState.camaraInicializada && camaraState.controlador != null && camaraState.coloresDetectados == null)
               SizedBox.expand(child: CameraPreview(camaraState.controlador!))
             else if (camaraState.coloresDetectados == null)
               const Center(child: CircularProgressIndicator(color: Colors.greenAccent)),
 
-            // 2. Guía Visual (Cuadrícula 3x3 superpuesta mientras se enfoca)
-            if (camaraState.coloresDetectados == null)
+            // 3. Guía Visual (Cuadrícula superpuesta mientras se enfoca)
+            if (camaraState.coloresDetectados == null && camaraState.errorPermiso == null)
               Center(
                 child: Container(
                   width: 280, height: 280,
@@ -55,7 +83,7 @@ class PantallaCamara3x3 extends ConsumerWidget {
                 ),
               ),
 
-            // 3. PANTALLA DE REVISIÓN (Aparece cuando la IA devuelve los colores)
+            // 4. PANTALLA DE REVISIÓN (Aparece cuando la IA devuelve los colores)
             if (camaraState.coloresDetectados != null)
               Container(
                 color: Colors.black.withOpacity(0.95),
@@ -142,8 +170,8 @@ class PantallaCamara3x3 extends ConsumerWidget {
                 ),
               ),
 
-            // 4. UI Superior y Botón de Captura (Ocultos durante la revisión)
-            if (camaraState.coloresDetectados == null) ...[
+            // 5. UI Superior y Botón de Captura (Ocultos durante la revisión o si hay error)
+            if (camaraState.coloresDetectados == null && camaraState.errorPermiso == null) ...[
               Positioned(
                 top: 16, left: 16,
                 child: IconButton(

@@ -54,12 +54,12 @@ class Validador3x3 {
 
     // 2. Remapeo al orden WCA: [U, R, F, D, L, B]
     List<Color> pegatinasOrdenadas = [];
-    pegatinasOrdenadas.addAll(carasUI[0].cast<Color>()); // U (Blanco)
-    pegatinasOrdenadas.addAll(carasUI[2].cast<Color>()); // R (Rojo)
-    pegatinasOrdenadas.addAll(carasUI[1].cast<Color>()); // F (Verde)
-    pegatinasOrdenadas.addAll(carasUI[3].cast<Color>()); // D (Amarillo)
-    pegatinasOrdenadas.addAll(carasUI[5].cast<Color>()); // L (Naranja)
-    pegatinasOrdenadas.addAll(carasUI[4].cast<Color>()); // B (Azul)
+    pegatinasOrdenadas.addAll(carasUI[0].cast<Color>()); // U (Blanco referencial)
+    pegatinasOrdenadas.addAll(carasUI[2].cast<Color>()); // R (Rojo referencial)
+    pegatinasOrdenadas.addAll(carasUI[1].cast<Color>()); // F (Verde referencial)
+    pegatinasOrdenadas.addAll(carasUI[3].cast<Color>()); // D (Amarillo referencial)
+    pegatinasOrdenadas.addAll(carasUI[5].cast<Color>()); // L (Naranja referencial)
+    pegatinasOrdenadas.addAll(carasUI[4].cast<Color>()); // B (Azul referencial)
 
     List<int> pegatinas;
     try {
@@ -100,19 +100,33 @@ class Validador3x3 {
     }
     debugPrint("[VALIDADOR 3x3] Conteo de 9x6: OK");
 
-    // 4. Verificar que los centros sean los correctos (0=U, 1=R, 2=F, 3=D, 4=L, 5=B)
-    final centrosEsperados = [0, 1, 2, 3, 4, 5];
+    // 4. Verificar integridad topológica de los centros (0=U, 1=R, 2=F, 3=D, 4=L, 5=B)
+    final Set<int> coloresCentros = {};
     for (int i = 0; i < 6; i++) {
-      int centroReal = pegatinas[i * 9 + 4];
-      if (centroReal != centrosEsperados[i]) {
-        debugPrint(
-            "[VALIDADOR 3x3] FALLO: Centro cara $i tiene $centroReal, esperado ${centrosEsperados[i]}");
-        return ResultadoValidacion3x3.error(
-            "Los centros del cubo tienen un color incorrecto. "
-            "Verifica que usaste el color correcto para cada cara.");
-      }
+      coloresCentros.add(pegatinas[i * 9 + 4]);
     }
-    debugPrint("[VALIDADOR 3x3] Centros correctos: OK");
+
+    if (coloresCentros.length != 6) {
+      return ResultadoValidacion3x3.error(
+          "Los centros del cubo deben tener 6 colores distintos.");
+    }
+
+    int centroU = pegatinas[0 * 9 + 4];
+    int centroR = pegatinas[1 * 9 + 4];
+    int centroF = pegatinas[2 * 9 + 4];
+    int centroD = pegatinas[3 * 9 + 4];
+    int centroL = pegatinas[4 * 9 + 4];
+    int centroB = pegatinas[5 * 9 + 4];
+
+    if (!_sonOpuestos(centroU, centroD) ||
+        !_sonOpuestos(centroR, centroL) ||
+        !_sonOpuestos(centroF, centroB)) {
+      debugPrint("[VALIDADOR 3x3] FALLO: Centros opuestos no válidos");
+      return ResultadoValidacion3x3.error(
+          "Los centros opuestos no son válidos. "
+          "Verifica que escaneaste las caras correctas.");
+    }
+    debugPrint("[VALIDADOR 3x3] Integridad de centros: OK");
 
     // 5. Mapeo de aristas (12 piezas de 2 stickers cada una).
     final List<List<int>> aristas = [

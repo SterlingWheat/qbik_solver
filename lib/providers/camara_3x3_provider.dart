@@ -1,32 +1,32 @@
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart'; // Importante para compute()
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image/image.dart' as img;
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../gestores/globales/gestor_configuracion.dart';
 import '../../servicios/ia/servicio_gemini_vision.dart';
 import '../../servicios/ia/servicio_ia_vision.dart';
 import 'router_provider.dart';
 
-// --- FUNCIÓN TOP-LEVEL AISLADA (ISOLATE) ---
-// Protege el hilo principal contra ANRs en la cámara 3x3
+// --- FUNCIONES AISLADAS ---
 Uint8List? aislarProcesamientoImagen3x3(Uint8List bytesOriginales) {
   img.Image? imagenOriginal = img.decodeImage(bytesOriginales);
   if (imagenOriginal == null) return null;
-
   imagenOriginal = img.bakeOrientation(imagenOriginal);
-
   int ladoMenor = imagenOriginal.width < imagenOriginal.height ? imagenOriginal.width : imagenOriginal.height;
   int tamanoRecorte = (ladoMenor * 0.7).toInt();
   int offsetX = (imagenOriginal.width - tamanoRecorte) ~/ 2;
   int offsetY = (imagenOriginal.height - tamanoRecorte) ~/ 2;
-
   img.Image imagenRecortada = img.copyCrop(imagenOriginal, x: offsetX, y: offsetY, width: tamanoRecorte, height: tamanoRecorte);
   return Uint8List.fromList(img.encodeJpg(imagenRecortada));
 }
-// -------------------------------------------
+
+// MUTEX GLOBAL: Garantiza que el hardware nativo nunca se solape
+Future<void>? _tareaCierreCamara3x3;
 
 class Camara3x3State {
   final CameraController? controlador;
@@ -34,6 +34,7 @@ class Camara3x3State {
   final List<Color>? coloresDetectados;
   final List<Color>? coloresOriginales;
   final bool estaProcesando;
+  final String? errorPermiso;
 
   Camara3x3State({
     this.controlador,
@@ -41,6 +42,7 @@ class Camara3x3State {
     this.coloresDetectados,
     this.coloresOriginales,
     this.estaProcesando = false,
+    this.errorPermiso,
   });
 
   Camara3x3State copyWith({
@@ -50,6 +52,8 @@ class Camara3x3State {
     List<Color>? coloresOriginales,
     bool? estaProcesando,
     bool clearColores = false,
+    String? errorPermiso,
+    bool clearErrorPermiso = false,
   }) {
     return Camara3x3State(
       controlador: controlador ?? this.controlador,
@@ -57,15 +61,19 @@ class Camara3x3State {
       coloresDetectados: clearColores ? null : (coloresDetectados ?? this.coloresDetectados),
       coloresOriginales: clearColores ? null : (coloresOriginales ?? this.coloresOriginales),
       estaProcesando: estaProcesando ?? this.estaProcesando,
+      errorPermiso: clearErrorPermiso ? null : (errorPermiso ?? this.errorPermiso),
     );
   }
 }
 
 class Camara3x3Notifier extends Notifier<Camara3x3State> {
   AppLifecycleListener? _lifecycleListener;
+  bool _estaInicializando = false;
+  bool _isDisposed = false;
 
   @override
   Camara3x3State build() {
+    _isDisposed = false;
     _lifecycleListener = AppLifecycleListener(
       onResume: _onResumed,
       onInactive: _onInactive,
@@ -73,25 +81,43 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
     );
 
     ref.onDispose(() {
+      _isDisposed = true;
       _lifecycleListener?.dispose();
       _cerrarCamaraSegura();
     });
 
-    _inicializarCamara();
+    Future.microtask(() => _inicializarCamara());
     return Camara3x3State();
   }
 
   void _onResumed() {
-    if (!state.camaraInicializada) _inicializarCamara();
+    if (!state.camaraInicializada && !_estaInicializando && !_isDisposed) _inicializarCamara();
   }
 
   void _onInactive() {
-    _cerrarCamaraSegura();
+    if (!_estaInicializando && !_isDisposed) _cerrarCamaraSegura();
   }
 
   Future<void> _inicializarCamara() async {
-    if (state.controlador != null) return;
+    if (_estaInicializando || state.controlador != null || _isDisposed) return;
+    _estaInicializando = true;
+
     try {
+      // 1. ESPERAMOS OBEDIENTEMENTE SI LA CÁMARA ANTERIOR AÚN NO SE APAGÓ
+      if (_tareaCierreCamara3x3 != null) {
+        await _tareaCierreCamara3x3;
+      }
+
+      if (_isDisposed) return;
+
+      final status = await Permission.camera.request();
+      if (!status.isGranted) {
+        if (!_isDisposed) state = state.copyWith(errorPermiso: "Permiso de cámara denegado.");
+        return;
+      }
+      
+      if (!_isDisposed) state = state.copyWith(clearErrorPermiso: true);
+
       final cameras = await availableCameras();
       final cameraTrasera = cameras.firstWhere(
         (cam) => cam.lensDirection == CameraLensDirection.back,
@@ -110,33 +136,38 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
       await nuevoControlador.setFocusMode(FocusMode.locked);
       await nuevoControlador.setExposureOffset(-0.5);
 
-      state = state.copyWith(
-        controlador: nuevoControlador,
-        camaraInicializada: true,
-      );
+      if (!_isDisposed) {
+        state = state.copyWith(controlador: nuevoControlador, camaraInicializada: true);
+      } else {
+        await nuevoControlador.dispose();
+      }
     } catch (e) {
       debugPrint("Error al inicializar la cámara: $e");
+      if (!_isDisposed) state = state.copyWith(errorPermiso: "Error de hardware al abrir la cámara.");
+    } finally {
+      _estaInicializando = false;
     }
   }
 
   Future<void> capturarFoto() async {
-    if (state.estaProcesando || state.controlador == null || !state.controlador!.value.isInitialized) return;
+    if (_isDisposed || state.estaProcesando || state.controlador == null || !state.controlador!.value.isInitialized) return;
 
     final configState = ref.read(configuracionProvider);
     ref.read(configuracionProvider.notifier).ejecutarVibracion();
-
     state = state.copyWith(estaProcesando: true, clearColores: true);
 
     try {
       final archivoFoto = await state.controlador!.takePicture();
       final bytesOriginales = await archivoFoto.readAsBytes();
+      
+      if (_isDisposed) return; 
 
-      // ✨ MAGIA: Despachamos la carga al Worker Thread con compute()
       final Uint8List? bytesListos = await compute(aislarProcesamientoImagen3x3, bytesOriginales);
+
+      if (_isDisposed) return; 
 
       if (bytesListos != null) {
         List<Color>? colores;
-
         if (configState.usarGeminiAPI) {
           final servicioGemini = ref.read(geminiVisionProvider);
           colores = await servicioGemini.procesarFoto3x3(bytesListos);
@@ -145,12 +176,10 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
           colores = await servicioIA.procesarImagenEstatica(bytesListos, tipoCubo: 3);
         }
 
+        if (_isDisposed) return; 
+
         if (colores != null && colores.length == 9) {
-          state = state.copyWith(
-            coloresDetectados: colores,
-            coloresOriginales: List.from(colores),
-            estaProcesando: false,
-          );
+          state = state.copyWith(coloresDetectados: colores, coloresOriginales: List.from(colores), estaProcesando: false);
         } else {
           _mostrarError();
         }
@@ -158,13 +187,13 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
         _mostrarError();
       }
     } catch (e) {
-      _mostrarError();
+      if (!_isDisposed) _mostrarError();
     }
   }
 
   void _mostrarError() {
+    if (_isDisposed) return;
     state = state.copyWith(estaProcesando: false);
-    
     final context = rootNavigatorKey.currentContext;
     if (context != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -175,7 +204,7 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
             children: [
               Text('Lectura imprecisa', style: TextStyle(fontWeight: FontWeight.bold)),
               SizedBox(height: 4),
-              Text('Acerca más el cubo al recuadro de 3x3, evita reflejos y asegúrate de tener buena luz.'),
+              Text('Acerca más el cubo, evita reflejos y asegúrate de tener buena luz.'),
             ],
           ),
           backgroundColor: Colors.red.shade800,
@@ -186,20 +215,31 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
     }
   }
 
-  Future<void> _cerrarCamaraSegura() async {
+  void _cerrarCamaraSegura() {
     if (state.controlador != null) {
+      final cam = state.controlador!;
+      
+      // 1. DART UI TEARDOWN
       try {
-        final cam = state.controlador!;
         state = state.copyWith(controlador: null, camaraInicializada: false);
-        await cam.dispose();
-      } catch (e) {
-        debugPrint("Error cerrando cámara: $e");
-      }
+      } catch (_) {}
+
+      // 2. CORRECCIÓN VITAL: BLOQUEO DEL MUTEX INMEDIATAMENTE
+      // Encapsulamos el delay de Android y el apagado en el mismo Future, 
+      // cerrando la ventana de colisión a cero milisegundos.
+      _tareaCierreCamara3x3 = () async {
+        await Future.delayed(const Duration(milliseconds: 250));
+        try {
+          await cam.dispose();
+        } catch (e) {
+          debugPrint("Error nativo cerrando cámara 3x3: $e");
+        }
+      }();
     }
   }
 
   void cambiarColorSticker(int index, Color nuevoColor) {
-    if (state.coloresDetectados != null) {
+    if (state.coloresDetectados != null && !_isDisposed) {
       final nuevosColores = List<Color>.from(state.coloresDetectados!);
       nuevosColores[index] = nuevoColor;
       state = state.copyWith(coloresDetectados: nuevosColores);
@@ -207,6 +247,8 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
   }
 
   Future<List<Color>?> aceptarLectura() async {
+    if (_isDisposed) return null;
+    
     final configState = ref.read(configuracionProvider);
     ref.read(configuracionProvider.notifier).ejecutarVibracion();
 
@@ -218,7 +260,6 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
       }
 
       final resultadosFinales = state.coloresDetectados;
-      await _cerrarCamaraSegura();
       await Future.delayed(const Duration(milliseconds: 150));
       return resultadosFinales;
     }
@@ -226,6 +267,7 @@ class Camara3x3Notifier extends Notifier<Camara3x3State> {
   }
 
   void limpiarLectura() {
+    if (_isDisposed) return;
     ref.read(configuracionProvider.notifier).ejecutarVibracion();
     state = state.copyWith(clearColores: true);
   }

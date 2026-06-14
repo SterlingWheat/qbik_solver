@@ -1,3 +1,4 @@
+import 'dart:async'; // NUEVO: Importante para manejar timeouts de red
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -9,8 +10,10 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 class ServicioGeminiVision {
   GenerativeModel? _model;
   bool _inicializado = false;
+  
+  // Definimos un tiempo máximo de espera razonable para inferencias de IA
+  static const Duration _tiempoMaximoEspera = Duration(seconds: 15);
 
-  // Reemplazo del onInit()
   ServicioGeminiVision() {
     _inicializarModelo();
   }
@@ -59,7 +62,15 @@ class ServicioGeminiVision {
       final contenido = [Content.multi([imagenPart, TextPart(promptTexto)])];
 
       debugPrint("⏳ [GEMINI IA 2x2] Enviando petición a Google Servers...");
-      final respuesta = await _model!.generateContent(contenido);
+      
+      // SOLUCIÓN: Envolvemos la petición en un timeout para evitar bloqueos infinitos
+      final respuesta = await _model!.generateContent(contenido).timeout(
+        _tiempoMaximoEspera,
+        onTimeout: () {
+          throw TimeoutException('La conexión con Gemini tardó demasiado tiempo.');
+        },
+      );
+      
       final textoSalida = respuesta.text;
 
       if (textoSalida == null || textoSalida.isEmpty) return null;
@@ -76,6 +87,9 @@ class ServicioGeminiVision {
 
       return coloresMapeados;
 
+    } on TimeoutException catch (e) {
+      debugPrint("⏱️ [GEMINI IA 2x2] Timeout detectado: ${e.message}");
+      return null; // El provider lo interpretará como error de lectura y liberará la UI
     } catch (e) {
       debugPrint("🚨 [GEMINI IA 2x2] Falla interna: $e");
       return null;
@@ -107,7 +121,15 @@ class ServicioGeminiVision {
       final contenido = [Content.multi([imagenPart, TextPart(promptTexto)])];
 
       debugPrint("⏳ [GEMINI IA 3x3] Enviando petición a Google Servers...");
-      final respuesta = await _model!.generateContent(contenido);
+      
+      // SOLUCIÓN: Envolvemos la petición en un timeout para evitar bloqueos infinitos
+      final respuesta = await _model!.generateContent(contenido).timeout(
+        _tiempoMaximoEspera,
+        onTimeout: () {
+          throw TimeoutException('La conexión con Gemini tardó demasiado tiempo.');
+        },
+      );
+      
       final textoSalida = respuesta.text;
 
       if (textoSalida == null || textoSalida.isEmpty) {
@@ -126,6 +148,9 @@ class ServicioGeminiVision {
 
       return coloresMapeados;
 
+    } on TimeoutException catch (e) {
+      debugPrint("⏱️ [GEMINI IA 3x3] Timeout detectado: ${e.message}");
+      return null; // El provider lo interpretará como error de lectura y liberará la UI
     } catch (e) {
       debugPrint("🚨 [GEMINI IA 3x3] Falla interna: $e");
       return null;

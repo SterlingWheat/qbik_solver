@@ -1,33 +1,33 @@
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart'; // Importante para compute()
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image/image.dart' as img;
+import 'package:permission_handler/permission_handler.dart';
 
-import '../../gestores/globales/gestor_configuracion.dart';
-import '../../servicios/ia/servicio_gemini_vision.dart';
-import '../../servicios/ia/servicio_ia_vision.dart';
+// Rutas relativas corregidas (suben solo 1 nivel desde /providers/)
+import '../gestores/globales/gestor_configuracion.dart';
+import '../servicios/ia/servicio_gemini_vision.dart';
+import '../servicios/ia/servicio_ia_vision.dart';
 import 'router_provider.dart';
 
-// --- FUNCIÓN TOP-LEVEL AISLADA (ISOLATE) ---
-// Todo el procesamiento pesado se hace en un hilo secundario para no crashear la UI
+// --- FUNCIONES AISLADAS ---
 Uint8List? aislarProcesamientoImagen2x2(Uint8List bytesOriginales) {
   img.Image? imagenOriginal = img.decodeImage(bytesOriginales);
   if (imagenOriginal == null) return null;
-
-  // Corrige la orientación del sensor (Vital para Kociemba)
   imagenOriginal = img.bakeOrientation(imagenOriginal);
-
   int ladoMenor = imagenOriginal.width < imagenOriginal.height ? imagenOriginal.width : imagenOriginal.height;
   int tamanoRecorte = (ladoMenor * 0.7).toInt();
   int offsetX = (imagenOriginal.width - tamanoRecorte) ~/ 2;
   int offsetY = (imagenOriginal.height - tamanoRecorte) ~/ 2;
-
   img.Image imagenRecortada = img.copyCrop(imagenOriginal, x: offsetX, y: offsetY, width: tamanoRecorte, height: tamanoRecorte);
   return Uint8List.fromList(img.encodeJpg(imagenRecortada));
 }
-// -------------------------------------------
+
+// MUTEX GLOBAL
+Future<void>? _tareaCierreCamara2x2;
 
 class Camara2x2State {
   final CameraController? controlador;
@@ -35,6 +35,7 @@ class Camara2x2State {
   final List<Color>? coloresDetectados;
   final List<Color>? coloresOriginales;
   final bool estaProcesando;
+  final String? errorPermiso;
 
   Camara2x2State({
     this.controlador,
@@ -42,6 +43,7 @@ class Camara2x2State {
     this.coloresDetectados,
     this.coloresOriginales,
     this.estaProcesando = false,
+    this.errorPermiso,
   });
 
   Camara2x2State copyWith({
@@ -51,6 +53,8 @@ class Camara2x2State {
     List<Color>? coloresOriginales,
     bool? estaProcesando,
     bool clearColores = false,
+    String? errorPermiso,
+    bool clearErrorPermiso = false,
   }) {
     return Camara2x2State(
       controlador: controlador ?? this.controlador,
@@ -58,15 +62,19 @@ class Camara2x2State {
       coloresDetectados: clearColores ? null : (coloresDetectados ?? this.coloresDetectados),
       coloresOriginales: clearColores ? null : (coloresOriginales ?? this.coloresOriginales),
       estaProcesando: estaProcesando ?? this.estaProcesando,
+      errorPermiso: clearErrorPermiso ? null : (errorPermiso ?? this.errorPermiso),
     );
   }
 }
 
 class Camara2x2Notifier extends Notifier<Camara2x2State> {
   AppLifecycleListener? _lifecycleListener;
+  bool _estaInicializando = false;
+  bool _isDisposed = false;
 
   @override
   Camara2x2State build() {
+    _isDisposed = false;
     _lifecycleListener = AppLifecycleListener(
       onResume: _onResumed,
       onInactive: _onInactive,
@@ -74,25 +82,42 @@ class Camara2x2Notifier extends Notifier<Camara2x2State> {
     );
 
     ref.onDispose(() {
+      _isDisposed = true;
       _lifecycleListener?.dispose();
       _cerrarCamaraSegura();
     });
 
-    _inicializarCamara();
+    Future.microtask(() => _inicializarCamara());
     return Camara2x2State();
   }
 
   void _onResumed() {
-    if (!state.camaraInicializada) _inicializarCamara();
+    if (!state.camaraInicializada && !_estaInicializando && !_isDisposed) _inicializarCamara();
   }
 
   void _onInactive() {
-    _cerrarCamaraSegura();
+    if (!_estaInicializando && !_isDisposed) _cerrarCamaraSegura();
   }
 
   Future<void> _inicializarCamara() async {
-    if (state.controlador != null) return;
+    if (_estaInicializando || state.controlador != null || _isDisposed) return;
+    _estaInicializando = true;
+
     try {
+      if (_tareaCierreCamara2x2 != null) {
+        await _tareaCierreCamara2x2;
+      }
+
+      if (_isDisposed) return;
+
+      final status = await Permission.camera.request();
+      if (!status.isGranted) {
+        if (!_isDisposed) state = state.copyWith(errorPermiso: "Permiso de cámara denegado.");
+        return;
+      }
+      
+      if (!_isDisposed) state = state.copyWith(clearErrorPermiso: true);
+
       final cameras = await availableCameras();
       final cameraTrasera = cameras.firstWhere(
         (cam) => cam.lensDirection == CameraLensDirection.back,
@@ -111,34 +136,38 @@ class Camara2x2Notifier extends Notifier<Camara2x2State> {
       await nuevoControlador.setFocusMode(FocusMode.locked);
       await nuevoControlador.setExposureOffset(-0.5);
 
-      state = state.copyWith(
-        controlador: nuevoControlador,
-        camaraInicializada: true,
-      );
+      if (!_isDisposed) {
+        state = state.copyWith(controlador: nuevoControlador, camaraInicializada: true);
+      } else {
+        await nuevoControlador.dispose();
+      }
     } catch (e) {
       debugPrint("Error al inicializar la cámara: $e");
+      if (!_isDisposed) state = state.copyWith(errorPermiso: "Error de hardware al abrir la cámara.");
+    } finally {
+      _estaInicializando = false;
     }
   }
 
   Future<void> capturarFoto() async {
-    if (state.estaProcesando || state.controlador == null || !state.controlador!.value.isInitialized) return;
+    if (_isDisposed || state.estaProcesando || state.controlador == null || !state.controlador!.value.isInitialized) return;
 
     final configState = ref.read(configuracionProvider);
     ref.read(configuracionProvider.notifier).ejecutarVibracion();
-
     state = state.copyWith(estaProcesando: true, clearColores: true);
 
     try {
       final archivoFoto = await state.controlador!.takePicture();
       final bytesOriginales = await archivoFoto.readAsBytes();
+      
+      if (_isDisposed) return; 
 
-      // ✨ MAGIA: El trabajo pesado se mueve al hilo secundario. 
-      // El hilo principal (UI) queda libre para animar el spinner.
       final Uint8List? bytesListos = await compute(aislarProcesamientoImagen2x2, bytesOriginales);
+
+      if (_isDisposed) return;
 
       if (bytesListos != null) {
         List<Color>? colores;
-
         if (configState.usarGeminiAPI) {
           final servicioGemini = ref.read(geminiVisionProvider);
           colores = await servicioGemini.procesarFoto2x2(bytesListos);
@@ -147,12 +176,10 @@ class Camara2x2Notifier extends Notifier<Camara2x2State> {
           colores = await servicioIA.procesarImagenEstatica(bytesListos, tipoCubo: 2);
         }
 
+        if (_isDisposed) return; 
+
         if (colores != null && colores.length == 4) {
-          state = state.copyWith(
-            coloresDetectados: colores,
-            coloresOriginales: List.from(colores),
-            estaProcesando: false,
-          );
+          state = state.copyWith(coloresDetectados: colores, coloresOriginales: List.from(colores), estaProcesando: false);
         } else {
           _mostrarError();
         }
@@ -160,13 +187,13 @@ class Camara2x2Notifier extends Notifier<Camara2x2State> {
         _mostrarError();
       }
     } catch (e) {
-      _mostrarError();
+      if (!_isDisposed) _mostrarError();
     }
   }
 
   void _mostrarError() {
+    if (_isDisposed) return;
     state = state.copyWith(estaProcesando: false);
-    
     final context = rootNavigatorKey.currentContext;
     if (context != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -188,20 +215,26 @@ class Camara2x2Notifier extends Notifier<Camara2x2State> {
     }
   }
 
-  Future<void> _cerrarCamaraSegura() async {
+  void _cerrarCamaraSegura() {
     if (state.controlador != null) {
+      final cam = state.controlador!;
       try {
-        final cam = state.controlador!;
         state = state.copyWith(controlador: null, camaraInicializada: false);
-        await cam.dispose();
-      } catch (e) {
-        debugPrint("Error cerrando cámara: $e");
-      }
+      } catch (_) {}
+
+      _tareaCierreCamara2x2 = () async {
+        await Future.delayed(const Duration(milliseconds: 250));
+        try {
+          await cam.dispose();
+        } catch (e) {
+          debugPrint("Error nativo cerrando cámara 2x2: $e");
+        }
+      }();
     }
   }
 
   void cambiarColorSticker(int index, Color nuevoColor) {
-    if (state.coloresDetectados != null) {
+    if (state.coloresDetectados != null && !_isDisposed) {
       final nuevosColores = List<Color>.from(state.coloresDetectados!);
       nuevosColores[index] = nuevoColor;
       state = state.copyWith(coloresDetectados: nuevosColores);
@@ -209,6 +242,8 @@ class Camara2x2Notifier extends Notifier<Camara2x2State> {
   }
 
   Future<List<Color>?> aceptarLectura() async {
+    if (_isDisposed) return null;
+    
     final configState = ref.read(configuracionProvider);
     ref.read(configuracionProvider.notifier).ejecutarVibracion();
 
@@ -220,7 +255,6 @@ class Camara2x2Notifier extends Notifier<Camara2x2State> {
       }
 
       final resultadosFinales = state.coloresDetectados;
-      await _cerrarCamaraSegura();
       await Future.delayed(const Duration(milliseconds: 150));
       return resultadosFinales;
     }
@@ -228,9 +262,11 @@ class Camara2x2Notifier extends Notifier<Camara2x2State> {
   }
 
   void limpiarLectura() {
+    if (_isDisposed) return;
     ref.read(configuracionProvider.notifier).ejecutarVibracion();
     state = state.copyWith(clearColores: true);
   }
 }
 
+// ESTA LÍNEA ES VITAL PARA QUE PANTALLA_CAMARA_2X2 NO ARROJE ERRORES
 final camara2x2Provider = NotifierProvider.autoDispose<Camara2x2Notifier, Camara2x2State>(Camara2x2Notifier.new);

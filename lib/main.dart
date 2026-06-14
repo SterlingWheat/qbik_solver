@@ -6,6 +6,9 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'providers/router_provider.dart';
 import 'providers/tema_provider.dart';
 
+// RECUPERACIÓN CRÍTICA: Importamos el servicio del solver nativo
+import 'servicios/solvers/solver_service.dart';
+
 void main() async {
   // 1. Obligatorio antes de ejecutar código asíncrono
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,7 +20,21 @@ void main() async {
     debugPrint("❌ Error al cargar .env: $e");
   }
 
-  // 3. Ejecutamos la app envuelta en el Scope de Riverpod
+  // 3. RECUPERACIÓN CRÍTICA: Inicializamos el motor nativo de C++ (Kociemba)
+  // Al hacerlo aquí, garantizamos que el puente MethodChannel ('com.qbikia.solver/native')
+  // esté listo antes de que cualquier provider intente invocar una solución.
+  try {
+    final bool solverInicializado = await SolverService.init();
+    if (solverInicializado) {
+      debugPrint("✅ Motor C++ inicializado correctamente.");
+    } else {
+      debugPrint("⚠️ El motor C++ devolvió false al inicializar.");
+    }
+  } catch (e) {
+    debugPrint("❌ Error crítico al inicializar el solver nativo: $e");
+  }
+
+  // 4. Ejecutamos la app envuelta en el Scope de Riverpod
   runApp(const ProviderScope(child: MyApp())); 
 }
 

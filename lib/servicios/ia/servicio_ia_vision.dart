@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart'; // Importante para compute()
 import 'package:flutter/material.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 import 'package:image/image.dart' as img;
@@ -7,14 +8,125 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../gestores/globales/gestor_memoria_colores.dart';
 
-/// Servicio de IA Local que clasifica colores usando YOLO y CNN.
+// ============================================================================
+// FUNCIONES AISLADAS (ISOLATES) - FUERA DE LA CLASE
+// Todo el procesamiento matemático pesado de píxeles ocurre aquí,
+// garantizando que la UI (Spinner, gestos, cámara) nunca se congele.
+// ============================================================================
+
+class ResultadoYoloData {
+  final List<List<List<List<double>>>> tensor;
+  ResultadoYoloData(this.tensor);
+}
+
+ResultadoYoloData? aislarPreprocesamientoYolo(Uint8List bytes) {
+  final img.Image? imagen = img.decodeImage(bytes);
+  if (imagen == null) return null;
+
+  final resized = img.copyResize(imagen, width: 640, height: 640);
+  
+  // Este bucle de 409,600 iteraciones era el culpable del ANR original.
+  final tensor = List.generate(1, (_) => List.generate(640, (y) => List.generate(640, (x) {
+    final pixel = resized.getPixel(x, y);
+    return [pixel.r.toDouble(), pixel.g.toDouble(), pixel.b.toDouble()];
+  })));
+
+  return ResultadoYoloData(tensor);
+}
+
+class PayloadStickers {
+  final Uint8List bytes;
+  final List<List<double>> boxesNormalizados; // [left, top, right, bottom]
+  PayloadStickers(this.bytes, this.boxesNormalizados);
+}
+
+class DatosStickerExtraido {
+  final double h, s, v; // Componentes matemáticos puros (Seguro para Isolates sin dart:ui)
+  final List<List<List<List<double>>>> tensorCnn;
+  DatosStickerExtraido(this.h, this.s, this.v, this.tensorCnn);
+}
+
+List<DatosStickerExtraido>? aislarPreprocesamientoStickers(PayloadStickers payload) {
+  final img.Image? imagen = img.decodeImage(payload.bytes);
+  if (imagen == null) return null;
+
+  final List<DatosStickerExtraido> resultados = [];
+
+  for (final boxArray in payload.boxesNormalizados) {
+    final Rect boxNormalizado = Rect.fromLTRB(boxArray[0], boxArray[1], boxArray[2], boxArray[3]);
+    
+    // Recorte del núcleo del sticker (evita bordes negros)
+    final double mx = boxNormalizado.width * 0.15;
+    final double my = boxNormalizado.height * 0.15;
+    final Rect box = Rect.fromLTRB(
+      boxNormalizado.left + mx, boxNormalizado.top + my, 
+      boxNormalizado.right - mx, boxNormalizado.bottom - my
+    );
+
+    int px = (box.left * imagen.width).round().clamp(0, imagen.width - 1);
+    int py = (box.top * imagen.height).round().clamp(0, imagen.height - 1);
+    int pw = (box.width * imagen.width).round().clamp(1, imagen.width - px);
+    int ph = (box.height * imagen.height).round().clamp(1, imagen.height - py);
+
+    final stickerOriginal = img.copyCrop(imagen, x: px, y: py, width: pw, height: ph);
+    final stickerResized = img.copyResize(stickerOriginal, width: 64, height: 64);
+
+    // 1. Calcular color medio (Iterando zona central 16..48)
+    double sumR = 0, sumG = 0, sumB = 0;
+    int total = 0;
+    for (int y = 16; y < 48; y++) {
+      for (int x = 16; x < 48; x++) {
+        final p = stickerResized.getPixel(x, y);
+        sumR += p.r; sumG += p.g; sumB += p.b;
+        total++;
+      }
+    }
+    
+    int r = (sumR / total).round().clamp(0, 255);
+    int g = (sumG / total).round().clamp(0, 255);
+    int b = (sumB / total).round().clamp(0, 255);
+    
+    // Matemática pura de conversión a HSV (Seguro contra crashes de librería)
+    final double rNorm = r / 255.0;
+    final double gNorm = g / 255.0;
+    final double bNorm = b / 255.0;
+    final double maxColor = math.max(rNorm, math.max(gNorm, bNorm));
+    final double minColor = math.min(rNorm, math.min(gNorm, bNorm));
+    final double delta = maxColor - minColor;
+    
+    double hue = 0.0;
+    if (delta != 0) {
+      if (maxColor == rNorm) {
+        hue = 60 * (((gNorm - bNorm) / delta) % 6);
+      } else if (maxColor == gNorm) {
+        hue = 60 * (((bNorm - rNorm) / delta) + 2);
+      } else {
+        hue = 60 * (((rNorm - gNorm) / delta) + 4);
+      }
+    }
+    if (hue < 0) hue += 360.0;
+    double saturation = maxColor == 0 ? 0 : delta / maxColor;
+
+    // 2. Calcular Tensor CNN
+    final tensor = List.generate(1, (_) => List.generate(64, (y) => List.generate(64, (x) {
+      final p = stickerResized.getPixel(x, y);
+      return [p.r.toDouble(), p.g.toDouble(), p.b.toDouble()];
+    })));
+
+    resultados.add(DatosStickerExtraido(hue, saturation, maxColor, tensor));
+  }
+
+  return resultados;
+}
+
+// ============================================================================
+// SERVICIO PRINCIPAL DE IA
+// ============================================================================
+
 class ServicioIAVision {
   final Ref ref;
   Interpreter? _yoloInterpreter;
   Interpreter? _cnnInterpreter;
-
-  static const int _yoloSize = 640;
-  static const int _cnnSize  = 64;
 
   static const double _pesoTFLite = 0.30;
   static const double _pesoHSV    = 0.20;
@@ -34,18 +146,12 @@ class ServicioIAVision {
     Colors.orange, Colors.red, Colors.green,
   ];
 
-  static const List<String> _nombreColores = [
-    'amarillo', 'azul', 'blanco', 'naranja', 'rojo', 'verde',
-  ];
-
   final List<HSVColor> _hsvCache = [];
 
-  // Constructor que reemplaza al onInit()
   ServicioIAVision(this.ref) {
     _inicializarModelos();
   }
 
-  // Método que reemplaza al onClose()
   void dispose() {
     _yoloInterpreter?.close();
     _cnnInterpreter?.close();
@@ -68,31 +174,45 @@ class ServicioIAVision {
         if (_yoloInterpreter == null || _cnnInterpreter == null) return null;
       }
 
-      img.Image? imagenCuadrada = img.decodeImage(bytesRecortados);
-      if (imagenCuadrada == null) return null;
-
       final int maxPegatinas = tipoCubo == 3 ? 9 : 4;
       _hsvCache.clear(); 
 
-      List<Rect> boxes = _ejecutarYOLO(imagenCuadrada, maxPegatinas);
+      // 1. Despachar generación de tensores al worker thread
+      final yoloData = await compute(aislarPreprocesamientoYolo, bytesRecortados);
+      if (yoloData == null) return null;
+
+      // 2. Ejecutar YOLO en el hilo principal (Es ultrarrápido porque TFLite es código C++)
+      final outputShape = _yoloInterpreter!.getOutputTensor(0).shape;
+      final tensorSalidaYolo = List.generate(1, (_) => List.generate(outputShape[1], (_) => List.filled(outputShape[2], 0.0)));
+      _yoloInterpreter!.run(yoloData.tensor, tensorSalidaYolo);
+
+      List<Rect> boxes = _parsearCajasYOLO(tensorSalidaYolo, outputShape, maxPegatinas);
       if (boxes.length != maxPegatinas) return null;
 
       boxes = tipoCubo == 3 ? _ordenarCajas3x3(boxes) : _ordenarCajas2x2(boxes);
       
-      // Accedemos al gestor de memoria usando Riverpod en lugar de Get.find
+      // 3. Despachar recorte de stickers y preparación de CNN al worker thread
+      final payload = PayloadStickers(bytesRecortados, boxes.map((b) => [b.left, b.top, b.right, b.bottom]).toList());
+      final datosStickers = await compute(aislarPreprocesamientoStickers, payload);
+      
+      if (datosStickers == null || datosStickers.length != boxes.length) return null;
+
       final gestorMemoria = ref.read(memoriaColoresProvider.notifier);
       final List<Color> coloresDetectados = [];
 
-      for (int i = 0; i < boxes.length; i++) {
-        debugPrint('\n========== STICKER [$i] ==========');
-        
-        final stickerResized = _recortarSticker(imagenCuadrada, boxes[i]);
-        final hsv = _calcularHSVMedio(stickerResized);
-        _hsvCache.add(hsv);
+      // 4. Inferencia final y fusión estadística
+      for (int i = 0; i < datosStickers.length; i++) {
+        final ds = datosStickers[i];
+        final hsvColor = HSVColor.fromAHSV(1.0, ds.h, ds.s, ds.v);
+        _hsvCache.add(hsvColor);
 
-        List<double> probsCNN = _obtenerProbabilidadesCNN(stickerResized);
-        List<double> probsHSV = _obtenerProbabilidadesHSV(hsv);
-        List<double> probsMem = gestorMemoria.obtenerVotosKNN(hsv.hue, hsv.saturation, hsv.value);
+        // Inferencia CNN (Rápida en hilo principal)
+        final tensorSalidaCnn = List.generate(1, (_) => List.filled(6, 0.0));
+        _cnnInterpreter!.run(ds.tensorCnn, tensorSalidaCnn);
+        
+        List<double> probsCNN = _calcularSoftmaxCNN(tensorSalidaCnn[0]);
+        List<double> probsHSV = _obtenerProbabilidadesHSV(hsvColor);
+        List<double> probsMem = gestorMemoria.obtenerVotosKNN(ds.h, ds.s, ds.v);
 
         bool usaMemoria = probsMem.any((p) => p > 0);
         
@@ -100,21 +220,15 @@ class ServicioIAVision {
         double wH = usaMemoria ? _pesoHSV : _pesoHSV + (_pesoMemory * 0.4);       
         double wM = usaMemoria ? _pesoMemory : 0.0;
 
-        debugPrint('[FUSION] Pesos aplicados -> CNN:$wT, HSV:$wH, KNN:$wM');
-
         List<double> fusion = List.filled(6, 0.0);
+        int bestIdx = 0;
+        
         for(int c = 0; c < 6; c++) {
           fusion[c] = (probsCNN[c] * wT) + (probsHSV[c] * wH) + (probsMem[c] * wM);
-          debugPrint('[FUSION] ${_nombreColores[c].padRight(8)} | CNN:${probsCNN[c].toStringAsFixed(2)} | HSV:${probsHSV[c].toStringAsFixed(2)} | KNN:${probsMem[c].toStringAsFixed(2)} => Total:${fusion[c].toStringAsFixed(3)}');
-        }
-
-        int bestIdx = 0;
-        for(int c = 1; c < 6; c++) {
-          if (fusion[c] > fusion[bestIdx]) bestIdx = c;
+          if (c > 0 && fusion[c] > fusion[bestIdx]) bestIdx = c;
         }
 
         coloresDetectados.add(_etiquetasColores[bestIdx]);
-        debugPrint('[FINAL_COLOR] GANADOR: ${_nombreColores[bestIdx].toUpperCase()}');
       }
 
       return coloresDetectados;
@@ -127,7 +241,6 @@ class ServicioIAVision {
   void registrarCorrecciones(List<Color> originales, List<Color> corregidos) {
     if (_hsvCache.length != originales.length) return;
     
-    // Inyección de dependencia nativa
     final gestorMemoria = ref.read(memoriaColoresProvider.notifier);
     
     for (int i = 0; i < originales.length; i++) {
@@ -146,24 +259,6 @@ class ServicioIAVision {
         }
       }
     }
-  }
-
-  HSVColor _calcularHSVMedio(img.Image sticker) {
-    double sumR = 0, sumG = 0, sumB = 0;
-    int total = 0;
-    for (int y = 16; y < 48; y++) {
-      for (int x = 16; x < 48; x++) {
-        final p = sticker.getPixel(x, y);
-        sumR += p.r; sumG += p.g; sumB += p.b;
-        total++;
-      }
-    }
-    return HSVColor.fromColor(Color.fromRGBO(
-      (sumR / total).round().clamp(0, 255),
-      (sumG / total).round().clamp(0, 255),
-      (sumB / total).round().clamp(0, 255),
-      1.0
-    ));
   }
 
   List<double> _obtenerProbabilidadesHSV(HSVColor hsv) {
@@ -185,49 +280,15 @@ class ServicioIAVision {
     return distanciasInversas.map((v) => v / suma).toList();
   }
 
-  List<double> _obtenerProbabilidadesCNN(img.Image stickerResized) {
-    final tensorEntrada = List.generate(1, (_) => List.generate(_cnnSize, (y) => List.generate(_cnnSize, (x) {
-      final p = stickerResized.getPixel(x, y);
-      return [p.r.toDouble(), p.g.toDouble(), p.b.toDouble()];
-    })));
-
-    final tensorSalida = List.generate(1, (_) => List.filled(6, 0.0));
-    _cnnInterpreter!.run(tensorEntrada, tensorSalida);
-
-    final List<double> logits = tensorSalida[0];
+  List<double> _calcularSoftmaxCNN(List<double> logits) {
     final double maxLogit = logits.reduce((a, b) => a > b ? a : b);
-    
     double temperature = 1.8;
     final List<double> expLogits = logits.map((v) => math.exp((v - maxLogit) / temperature)).toList();
     final double sumExp = expLogits.reduce((a, b) => a + b);
-    
     return expLogits.map((v) => v / sumExp).toList();
   }
 
-  img.Image _recortarSticker(img.Image imagenOriginal, Rect boxNormalizado) {
-    final double mx = boxNormalizado.width * 0.15;
-    final double my = boxNormalizado.height * 0.15;
-    final Rect box = Rect.fromLTRB(boxNormalizado.left + mx, boxNormalizado.top + my, boxNormalizado.right - mx, boxNormalizado.bottom - my);
-
-    int px = (box.left * imagenOriginal.width).round().clamp(0, imagenOriginal.width - 1);
-    int py = (box.top * imagenOriginal.height).round().clamp(0, imagenOriginal.height - 1);
-    int pw = (box.width * imagenOriginal.width).round().clamp(1, imagenOriginal.width - px);
-    int ph = (box.height * imagenOriginal.height).round().clamp(1, imagenOriginal.height - py);
-
-    return img.copyResize(img.copyCrop(imagenOriginal, x: px, y: py, width: pw, height: ph), width: _cnnSize, height: _cnnSize);
-  }
-
-  List<Rect> _ejecutarYOLO(img.Image imagen, int maxDetecciones) {
-    final img.Image resized = img.copyResize(imagen, width: _yoloSize, height: _yoloSize);
-    final tensorEntrada = List.generate(1, (_) => List.generate(_yoloSize, (y) => List.generate(_yoloSize, (x) {
-      final pixel = resized.getPixel(x, y);
-      return [pixel.r.toDouble(), pixel.g.toDouble(), pixel.b.toDouble()];
-    })));
-
-    final outputShape = _yoloInterpreter!.getOutputTensor(0).shape;
-    final tensorSalida = List.generate(1, (_) => List.generate(outputShape[1], (_) => List.filled(outputShape[2], 0.0)));
-    _yoloInterpreter!.run(tensorEntrada, tensorSalida);
-
+  List<Rect> _parsearCajasYOLO(List<List<List<double>>> tensorSalida, List<int> outputShape, int maxDetecciones) {
     final List<_YoloBox> detecciones = [];
     for (int i = 0; i < outputShape[2]; i++) {
       double maxConf = 0.0;
@@ -286,7 +347,6 @@ class _YoloBox {
 // Declaración del Provider para Inyectar en cualquier parte de la app
 final iaVisionProvider = Provider<ServicioIAVision>((ref) {
   final servicio = ServicioIAVision(ref);
-  // Aseguramos que la memoria de TFLite se libere si el servicio llega a destruirse
   ref.onDispose(() => servicio.dispose());
   return servicio;
 });
